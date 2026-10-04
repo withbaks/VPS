@@ -1,24 +1,28 @@
 # Cloud with Baks
 
-Self-hosted personal PaaS for your VPS. Ship side projects with `baks deploy`, get a reachable **HTTPS** URL on your base domain, keep metadata in Postgres, roll back to the previous image, and tail logs from the CLI or dashboard.
+Self-hosted personal PaaS for your VPS. Ship side projects with `baks deploy` from a **local directory**, a **`baks.toml` multi-service app**, or a **linked GitHub repo**, get reachable **HTTPS** URL(s), attach **managed Postgres / Redis** sidecars, keep metadata in Postgres, roll back, and tail per-service logs.
 
 **Brand:** Cloud with Baks (`cloudwithbaks`)  
 **CLI:** `baks`
 
-This slice productizes **TLS + base domain** on the working deploy/persistence stack: control plane (Postgres) → VPS agent → Docker BuildKit → local registry → container → **Caddy HTTPS** → dashboard / CLI.
+This slice adds **multi-service apps** (frontend + API as one app group, private DNS on `baks-net`, public services via Caddy) on top of managed addons + GitHub + TLS + rollback.
 
 ## Layout
 
 ```
 apps/web           Next.js dashboard
 cmd/api            Go control-plane HTTP API
-cmd/baks           Go CLI (`baks deploy|rollback|logs|domain|status`)
-cmd/agent          Go VPS agent (Docker + Caddy TLS + log server)
-internal/store     Postgres desired-state store
+cmd/baks           Go CLI (`baks deploy|addon|github|rollback|logs|domain|status`)
+cmd/agent          Go VPS agent (multi-service build/run + Docker + Caddy + addons)
+internal/store     Postgres desired-state store (apps, services, deploys, addons)
+internal/manifest  baks.toml / baks.yaml parser
 internal/apiserver HTTP handlers
-internal/agent     Build / run / rollback / proxy reconciliation
-examples/hello     Sample app with Dockerfile
-docker-compose.yml Local Postgres (port 43132)
+internal/github    OAuth / PAT / webhook / fixture helpers
+internal/agent     Build / run / rollback / proxy / addon reconciliation
+examples/hello     Sample single-service app (also fixture repo)
+examples/data-demo Sample app that probes DATABASE_URL + REDIS_URL
+examples/shop      Multi-service FE+API demo (baks.toml)
+docker-compose.yml Local control-plane Postgres (port 43132)
 ```
 
 ## Prerequisites
@@ -27,6 +31,7 @@ docker-compose.yml Local Postgres (port 43132)
 - Node.js 20+ and npm
 - Docker Engine + **Buildx** + Compose (daemon running)
 - Caddy (`caddy` on `PATH`)
+- Git (`git` on `PATH` for repo deploys)
 
 Install Buildx if `docker build` complains about a missing buildx component:
 
@@ -51,12 +56,112 @@ Local registry uses HTTP on `127.0.0.1:43125`. Configure Docker:
 | Control plane  | 43122 |
 | Agent HTTP     | 43123 |
 | Local registry | 43125 |
-| Postgres       | 43132 |
+| Control-plane Postgres | 43132 |
+| Addon host ports | 43350+ |
 | Caddy HTTPS    | 43180 |
 | Caddy HTTP     | 43181 |
 | App containers | 43200+ |
 
-App URLs look like `https://<slug>.localhost:43180` (`*.localhost` → `127.0.0.1`).
+App URLs look like `https://<slug>.localhost:43180` (`*.localhost` → `127.0.0.1`).  
+Secondary public services use `https://<service>-<slug>.localhost:43180`.
+
+## Multi-service apps
+
+Describe services in `baks.toml` (or `baks.yaml`) at the project root:
+
+```toml
+name = "shop"
+
+[[services]]
+name = "web"
+path = "web"
+port = 8080
+public = true
+primary = true
+health = "/health"
+
+[[services]]
+name = "api"
+path = "api"
+port = 8080
+public = true
+health = "/health"
+```
+
+```bash
+baks deploy --dir examples/shop
+# primary URL:  https://shop.localhost:43180
+# api URL:      https://api-shop.localhost:43180
+# private DNS:  http://api:8080  (from the web container on baks-net)
+
+curl -k https://shop.localhost:43180/api/hello
+curl -k https://api-shop.localhost:43180/api/status
+baks logs --name shop --service api
+```
+
+The agent builds each service context, runs containers on `baks-net` with network aliases (`api`, `api.shop`), injects sibling `API_URL` / `WEB_URL` env vars, and exposes public services through Caddy. Single-service deploys (root `Dockerfile`, no manifest) keep working unchanged.
+
+Dashboard: each app lists its services (public URL or private DNS) and a **Log service** selector.
+
+## Managed Postgres + Redis addons
+
+Create sidecars on the VPS (official `postgres:16-alpine` / `redis:7-alpine` images), attach them to an app, and the control plane injects connection env vars on deploy/restart.
+
+```bash
+baks addon create postgres --name appdb
+baks addon create redis --name appcache
+# wait until status=running
+baks addon list
+
+baks deploy --name data --dir examples/data-demo
+baks addon attach --app data --addon appdb
+baks addon attach --app data --addon appcache
+# attach queues a restart with DATABASE_URL / REDIS_URL
+
+curl -k https://data.localhost:43180/
+# or: baks addon creds appdb   # reveal full URL on demand
+```
+
+Dashboard: create / attach / reveal / destroy under **Managed addons**. List views mask passwords; use **Reveal** or `baks addon creds`.
+
+Addons share Docker network `baks-net` with app containers. Host ports bind to `127.0.0.1` only for optional local debugging.
+
+On some hosts (nftables + `bridge-nf-call-iptables`), Docker bridge ICC is blocked. The agent sets `net.bridge.bridge-nf-call-iptables=0` when ensuring `baks-net`. If sidecars cannot talk to apps, run:
+
+```bash
+sudo sysctl -w net.bridge.bridge-nf-call-iptables=0
+```
+
+## GitHub connect
+
+Three ways to connect (pick one):
+
+| Mode | How | When |
+|---|---|---|
+| **Fixture (dev)** | `baks github connect --dev` or dashboard **Connect fixture (dev)** | No GitHub credentials. Builds a local bare git repo from `examples/hello` (`dev/hello`). |
+| **PAT** | `baks github connect --token ghp_…` or paste token in dashboard | Local / single-operator. Needs `repo` scope for private repos. |
+| **OAuth** | Dashboard **OAuth with GitHub** (when configured) | Set `BAKS_GITHUB_CLIENT_ID` + `BAKS_GITHUB_CLIENT_SECRET`. |
+
+Then link and deploy:
+
+```bash
+baks github connect --dev
+baks deploy --name hello --repo dev/hello --env GREETING='From git fixture'
+# or, after linking once:
+baks deploy --name hello
+```
+
+Push-to-deploy webhook (signature verified when a secret is set):
+
+```text
+POST http://127.0.0.1:43122/v1/webhooks/github
+```
+
+Local `--dir` upload still works unchanged:
+
+```bash
+baks deploy --name hello --dir examples/hello
+```
 
 ## TLS modes
 
@@ -72,21 +177,6 @@ Local CA root (after the agent has issued a cert):
 $BAKS_AGENT_HOME/caddy/data/caddy/pki/authorities/local/root.crt
 ```
 
-Example:
-
-```bash
-curl --cacert /tmp/baks-agent/caddy/data/caddy/pki/authorities/local/root.crt \
-  https://hello.localhost:43180/health
-# or for demos:
-curl -k https://hello.localhost:43180/health
-```
-
-Set a demo-friendly base domain if you want nip.io-style names (still local CA unless `acme`):
-
-```bash
-export BAKS_BASE_DOMAIN=127.0.0.1.nip.io   # API + agent
-```
-
 ## Run locally (end-to-end)
 
 ### 0. Docker daemon
@@ -96,7 +186,7 @@ export BAKS_BASE_DOMAIN=127.0.0.1.nip.io   # API + agent
 sudo dockerd >/tmp/dockerd.log 2>&1 &
 ```
 
-### 1. Postgres
+### 1. Postgres (control plane metadata)
 
 ```bash
 docker compose up -d postgres
@@ -111,7 +201,8 @@ go run ./cmd/api
 ```
 
 Health: [http://127.0.0.1:43122/health](http://127.0.0.1:43122/health)  
-Status (TLS + example URL): [http://127.0.0.1:43122/v1/status](http://127.0.0.1:43122/v1/status)
+Status: [http://127.0.0.1:43122/v1/status](http://127.0.0.1:43122/v1/status)  
+Addons: [http://127.0.0.1:43122/v1/addons](http://127.0.0.1:43122/v1/addons)
 
 ### 3. VPS agent
 
@@ -119,7 +210,7 @@ Status (TLS + example URL): [http://127.0.0.1:43122/v1/status](http://127.0.0.1:
 go run ./cmd/agent
 ```
 
-Starts Caddy with HTTPS on `:43180` (internal CA), claims deploy/rollback jobs, serves logs on `:43123`.
+Starts Caddy with HTTPS on `:43180` (internal CA), claims deploy/rollback/restart jobs, reconciles addon sidecars, serves logs on `:43123`.
 
 ### 4. Dashboard
 
@@ -131,32 +222,49 @@ npm run dev
 
 Open [http://127.0.0.1:43121](http://127.0.0.1:43121).
 
-### 5. Deploy the sample app
+### 5. Multi-service shop (FE + API)
 
 ```bash
-go run ./cmd/baks deploy \
-  --name hello \
-  --dir examples/hello \
-  --env GREETING='HTTPS on my VPS'
+go run ./cmd/baks deploy --dir examples/shop
+curl -k https://shop.localhost:43180/api/hello
+curl -k https://api-shop.localhost:43180/api/status
+go run ./cmd/baks logs --name shop --service web --tail 40
+```
+
+### 6. Deploy sample + attach addons
+
+```bash
+go run ./cmd/baks addon create postgres --name appdb
+go run ./cmd/baks addon create redis --name appcache
+go run ./cmd/baks deploy --name data --dir examples/data-demo
+# wait for addons running, then:
+go run ./cmd/baks addon attach --app data --addon appdb
+go run ./cmd/baks addon attach --app data --addon appcache
 ```
 
 When it finishes:
 
 ```text
-Live: https://hello.localhost:43180
+Live: https://data.localhost:43180
 ```
 
-Status / custom domain stub:
+### 7. Classic hello deploy (still works)
+
+```bash
+go run ./cmd/baks github connect --dev
+go run ./cmd/baks deploy \
+  --name hello \
+  --repo dev/hello \
+  --env GREETING='HTTPS from linked repo'
+# or local:
+go run ./cmd/baks deploy --name hello --dir examples/hello
+```
+
+Status / custom domain / rollback / logs:
 
 ```bash
 go run ./cmd/baks status
 go run ./cmd/baks domain --name hello --host hello-demo.localhost
-curl -k https://hello-demo.localhost:43180/health
-```
-
-Rollback and logs still work:
-
-```bash
 go run ./cmd/baks rollback --name hello
 go run ./cmd/baks logs --name hello --tail 50
 ```
@@ -167,21 +275,25 @@ go run ./cmd/baks logs --name hello --tail 50
 |---|---|
 | Control plane API | Real (**Postgres** store) |
 | Agent heartbeat + job claim | Real |
-| `baks deploy` source upload | Real (tar.gz multipart; artifacts on disk) |
+| `baks deploy --dir` source upload | Real (tar.gz multipart) |
+| GitHub fixture (dev) connect | Real local bare git repo from `examples/hello` |
+| GitHub PAT connect | Real (calls `api.github.com`) |
+| GitHub OAuth | Real when client id/secret set; otherwise UI hides OAuth button |
+| Repo link + clone on agent | Real (`git clone` → BuildKit) |
+| Push webhook + HMAC verify | Real (`POST /v1/webhooks/github`) |
 | Docker BuildKit build | Real |
 | Local registry push/pull | Real (HTTP, insecure-registry) |
 | Container run + `--restart unless-stopped` | Real |
 | Env vars | Real (`--env KEY=VALUE`) |
+| Managed Postgres / Redis addons | Real (sidecars on `baks-net`, inject `DATABASE_URL` / `REDIS_URL`) |
+| Multi-service apps (`baks.toml`) | Real (per-service build/run, private DNS aliases, public Caddy routes) |
 | Health check | Real (image `HEALTHCHECK` + agent HTTP probe) |
 | Caddy reverse proxy | Real **HTTPS** on `:43180` (internal CA by default) |
-| Base domain | Real (`BAKS_BASE_DOMAIN`) |
-| Custom domain stub | Real (API + Caddy route; local-CA certs unless `acme`) |
+| Base domain / custom domain stub | Real |
 | Redeploy + rollback | Real (previous image retained) |
 | Log tail / stream | Real (agent HTTP → API → CLI/dashboard) |
-| Public Let’s Encrypt | Available via `BAKS_TLS_MODE=acme` when DNS/public ports allow |
-| GitHub OAuth | **Out of scope** |
-| Postgres / Redis *app addons* | **Out of scope** |
 | Multi-node | **Out of scope** |
+| Full secrets manager productization | **Out of scope** (basic masked env + on-demand reveal) |
 
 ## Makefile helpers
 
@@ -191,7 +303,8 @@ make build    # bin/api bin/baks bin/agent
 make api
 make agent
 make web
-make cli ARGS='deploy --name hello --dir examples/hello'
+make cli ARGS='addon create postgres --name appdb'
+make cli ARGS='deploy --name data --dir examples/data-demo'
 ```
 
 ## Environment
@@ -199,9 +312,16 @@ make cli ARGS='deploy --name hello --dir examples/hello'
 | Variable | Default | Used by |
 |---|---|---|
 | `BAKS_DATABASE_URL` / `DATABASE_URL` | `postgres://baks:baks@127.0.0.1:43132/baks?sslmode=disable` | API |
-| `BAKS_DATA_DIR` | `/tmp/baks-api` | API artifact files |
+| `BAKS_DATA_DIR` | `/tmp/baks-api` | API artifacts + fixture bare repos |
 | `BAKS_API_ADDR` | `:43122` | API listen |
 | `BAKS_API_URL` | `http://127.0.0.1:43122` | CLI + agent + Next proxy |
+| `BAKS_PUBLIC_URL` | `http://127.0.0.1:43122` | Webhook URL advertised to clients |
+| `BAKS_DASHBOARD_URL` | `http://127.0.0.1:43121` | OAuth callback redirect target |
+| `BAKS_GITHUB_CLIENT_ID` | _(empty)_ | GitHub OAuth app |
+| `BAKS_GITHUB_CLIENT_SECRET` | _(empty)_ | GitHub OAuth app |
+| `BAKS_GITHUB_REDIRECT_URL` | `http://127.0.0.1:43122/v1/github/oauth/callback` | OAuth callback |
+| `BAKS_GITHUB_WEBHOOK_SECRET` | _(empty)_ | Default webhook secret for new links |
+| `BAKS_FIXTURE_SRC` | `examples/hello` | Source tree for fixture bare repo |
 | `BAKS_AGENT_HOME` | `/tmp/baks-agent` | Agent work dir + Caddyfile + local CA |
 | `BAKS_AGENT_ADDR` | `:43123` | Agent log HTTP |
 | `BAKS_REGISTRY` | `127.0.0.1:43125` | Local registry |
@@ -209,4 +329,4 @@ make cli ARGS='deploy --name hello --dir examples/hello'
 | `BAKS_HTTP_PORT` | `43181` | Caddy HTTP (when TLS on) |
 | `BAKS_BASE_DOMAIN` | `localhost` | App hostnames (`*.localhost`) |
 | `BAKS_TLS_MODE` | `internal` | `internal` \| `off` \| `acme` |
-| `NEXT_PUBLIC_BAKS_API_URL` | `http://127.0.0.1:43122` | Dashboard (display) |
+| `NEXT_PUBLIC_BAKS_API_URL` | `http://127.0.0.1:43122` | Dashboard (display + OAuth start) |

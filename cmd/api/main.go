@@ -31,6 +31,15 @@ func main() {
 	defer st.Close()
 
 	srv := apiserver.New(st, baseDomain, proxyPort, tlsMode)
+	srv.GitHub = apiserver.GitHubConfig{
+		ClientID:     os.Getenv("BAKS_GITHUB_CLIENT_ID"),
+		ClientSecret: os.Getenv("BAKS_GITHUB_CLIENT_SECRET"),
+		RedirectURL:  envOr("BAKS_GITHUB_REDIRECT_URL", "http://127.0.0.1:43122/v1/github/oauth/callback"),
+		PublicURL:    envOr("BAKS_PUBLIC_URL", "http://127.0.0.1:43122"),
+		FixtureSrc:   envOr("BAKS_FIXTURE_SRC", "examples/hello"),
+		DataDir:      dataDir,
+		DashboardURL: envOr("BAKS_DASHBOARD_URL", "http://127.0.0.1:43121"),
+	}
 
 	scheme := "https"
 	if strings.EqualFold(tlsMode, "off") {
@@ -41,6 +50,13 @@ func main() {
 	log.Printf("data dir: %s", dataDir)
 	log.Printf("TLS mode: %s", normalizeTLS(tlsMode))
 	log.Printf("App URLs will look like %s://<slug>.%s:%d", scheme, baseDomain, proxyPort)
+	if srv.GitHub.ClientID != "" {
+		log.Printf("GitHub OAuth: configured (redirect %s)", srv.GitHub.RedirectURL)
+	} else {
+		log.Printf("GitHub OAuth: not configured — use PAT or fixture (dev) connect")
+	}
+	log.Printf("GitHub webhook: %s/v1/webhooks/github", strings.TrimRight(srv.GitHub.PublicURL, "/"))
+
 	if err := http.ListenAndServe(addr, srv.Handler()); err != nil {
 		log.Fatal(err)
 	}

@@ -75,13 +75,25 @@ func dockerStopRemove(name string) {
 
 func dockerRun(opts runOpts) error {
 	dockerStopRemove(opts.Name)
+	_ = ensureDockerNetwork(dockerNetwork)
 	args := []string{
 		"run", "-d",
 		"--name", opts.Name,
 		"--restart", "unless-stopped",
+		"--network", dockerNetwork,
 		"-p", fmt.Sprintf("127.0.0.1:%d:%d", opts.HostPort, opts.ContainerPort),
 		"--label", "baks.app="+opts.Slug,
 		"--label", "baks.managed=true",
+	}
+	if opts.Service != "" {
+		args = append(args, "--label", "baks.service="+opts.Service)
+	}
+	for _, alias := range opts.NetworkAlias {
+		alias = strings.TrimSpace(alias)
+		if alias == "" {
+			continue
+		}
+		args = append(args, "--network-alias", alias)
 	}
 	for k, v := range opts.Env {
 		args = append(args, "-e", k+"="+v)
@@ -100,6 +112,8 @@ type runOpts struct {
 	ContainerPort int
 	Env           map[string]string
 	HealthPath    string
+	NetworkAlias  []string
+	Service       string
 }
 
 func waitHealthy(container string, timeout time.Duration) error {

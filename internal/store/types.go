@@ -2,23 +2,57 @@ package store
 
 import "time"
 
+// AppService is one process in a multi-service app group.
+type AppService struct {
+	Name          string `json:"name"`
+	Path          string `json:"path,omitempty"`
+	Dockerfile    string `json:"dockerfile,omitempty"`
+	Port          int    `json:"port"`
+	HostPort      int    `json:"hostPort,omitempty"`
+	Public        bool   `json:"public"`
+	Primary       bool   `json:"primary,omitempty"`
+	HealthPath    string `json:"healthPath,omitempty"`
+	Status        string `json:"status,omitempty"`
+	Image         string `json:"image,omitempty"`
+	PreviousImage string `json:"previousImage,omitempty"`
+	Container     string `json:"container,omitempty"`
+	URL           string `json:"url,omitempty"`
+	NetworkAlias  string `json:"networkAlias,omitempty"` // private DNS name on baks-net
+}
+
 type App struct {
-	ID            string            `json:"id"`
-	Name          string            `json:"name"`
-	Slug          string            `json:"slug"`
-	Status        string            `json:"status"`
-	URL           string            `json:"url,omitempty"`
-	Port          int               `json:"port"`
-	HostPort      int               `json:"hostPort,omitempty"`
-	HealthPath    string            `json:"healthPath"`
-	Env           map[string]string `json:"env,omitempty"`
-	PreviousEnv   map[string]string `json:"previousEnv,omitempty"`
-	Image         string            `json:"image,omitempty"`
-	PreviousImage string            `json:"previousImage,omitempty"`
-	Container     string            `json:"container,omitempty"`
-	CustomDomains []string          `json:"customDomains,omitempty"`
-	CreatedAt     time.Time         `json:"createdAt"`
-	UpdatedAt     time.Time         `json:"updatedAt"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	Slug                string            `json:"slug"`
+	Status              string            `json:"status"`
+	URL                 string            `json:"url,omitempty"`
+	Port                int               `json:"port"`
+	HostPort            int               `json:"hostPort,omitempty"`
+	HealthPath          string            `json:"healthPath"`
+	Env                 map[string]string `json:"env,omitempty"`
+	PreviousEnv         map[string]string `json:"previousEnv,omitempty"`
+	Image               string            `json:"image,omitempty"`
+	PreviousImage       string            `json:"previousImage,omitempty"`
+	Container           string            `json:"container,omitempty"`
+	Services            []AppService      `json:"services,omitempty"`
+	CustomDomains       []string          `json:"customDomains,omitempty"`
+	GitHubRepo          string            `json:"githubRepo,omitempty"`
+	GitHubBranch        string            `json:"githubBranch,omitempty"`
+	GitHubWebhookSecret string            `json:"-"` // never expose raw secret in JSON
+	HasWebhookSecret    bool              `json:"hasWebhookSecret,omitempty"`
+	CreatedAt           time.Time         `json:"createdAt"`
+	UpdatedAt           time.Time         `json:"updatedAt"`
+}
+
+// GitHubConnection is the single-operator GitHub link for this control plane.
+type GitHubConnection struct {
+	Mode        string    `json:"mode"` // oauth | pat | dev
+	Login       string    `json:"login"`
+	AvatarURL   string    `json:"avatarUrl,omitempty"`
+	Connected   bool      `json:"connected"`
+	ConnectedAt time.Time `json:"connectedAt,omitempty"`
+	TokenSet    bool      `json:"tokenSet"`
+	Token       string    `json:"-"` // internal only
 }
 
 type Deploy struct {
@@ -37,6 +71,7 @@ type Deploy struct {
 	Port       int               `json:"port"`
 	HealthPath string            `json:"healthPath"`
 	Env        map[string]string `json:"env,omitempty"`
+	Services   []AppService      `json:"services,omitempty"`
 }
 
 type Artifact struct {
@@ -56,10 +91,49 @@ type AgentInfo struct {
 }
 
 type DeployUpdate struct {
+	Status    string       `json:"status"`
+	Message   string       `json:"message"`
+	URL       string       `json:"url"`
+	Image     string       `json:"image"`
+	Container string       `json:"container"`
+	HostPort  int          `json:"hostPort"`
+	Services  []AppService `json:"services,omitempty"`
+}
+
+// Addon is a managed Postgres or Redis sidecar on the VPS.
+type Addon struct {
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Slug         string    `json:"slug"`
+	Type         string    `json:"type"` // postgres | redis
+	Status       string    `json:"status"`
+	Container    string    `json:"container,omitempty"`
+	HostPort     int       `json:"hostPort,omitempty"`
+	Username     string    `json:"username,omitempty"`
+	Password     string    `json:"-"` // never serialize raw
+	PasswordSet  bool      `json:"passwordSet"`
+	PasswordMask string    `json:"passwordMask,omitempty"`
+	Database     string    `json:"database,omitempty"`
+	Image        string    `json:"image,omitempty"`
+	Message      string    `json:"message,omitempty"`
+	EnvKey       string    `json:"envKey,omitempty"` // DATABASE_URL | REDIS_URL
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// AddonAttachment links an addon to an app (injects env on deploy/restart).
+type AddonAttachment struct {
+	AppID     string    `json:"appId"`
+	AddonID   string    `json:"addonId"`
+	EnvKey    string    `json:"envKey"`
+	CreatedAt time.Time `json:"createdAt"`
+	Addon     *Addon    `json:"addon,omitempty"`
+}
+
+type AddonUpdate struct {
 	Status    string `json:"status"`
 	Message   string `json:"message"`
-	URL       string `json:"url"`
-	Image     string `json:"image"`
 	Container string `json:"container"`
 	HostPort  int    `json:"hostPort"`
+	Image     string `json:"image"`
 }

@@ -1,0 +1,16 @@
+name = "shop"
+
+[[services]]
+name = "web"
+path = "web"
+port = 8080
+public = true
+primary = true
+health = "/health"
+
+[[services]]
+name = "api"
+path = "api"
+port = 8080
+public = true
+health = "/health"

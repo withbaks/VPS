@@ -1,0 +1,524 @@
+package apiserver
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	gh "github.com/cloudwithbaks/baks/internal/github"
+	"github.com/cloudwithbaks/baks/internal/store"
+)
+
+type GitHubConfig struct {
+	ClientID     string
+	ClientSecret string
+	RedirectURL  string
+	PublicURL    string // control plane public URL for webhook hints
+	FixtureSrc   string
+	DataDir      string
+	DashboardURL string
+}
+
+func (s *Server) githubStatusPayload() map[string]any {
+	conn, ok := s.Store.GetGitHubConnection()
+	oauthReady := s.GitHub.ClientID != "" && s.GitHub.ClientSecret != ""
+	mode := "disconnected"
+	login := ""
+	avatar := ""
+	connected := false
+	tokenSet := false
+	var connectedAt any
+	if ok && conn != nil {
+		mode = conn.Mode
+		login = conn.Login
+		avatar = conn.AvatarURL
+		connected = true
+		tokenSet = conn.TokenSet
+		connectedAt = conn.ConnectedAt
+	}
+	note := "Connect with a personal access token, GitHub OAuth, or use local fixture (dev) mode."
+	if !oauthReady {
+		note = "OAuth not configured (set BAKS_GITHUB_CLIENT_ID + BAKS_GITHUB_CLIENT_SECRET). Use PAT paste or Connect fixture (dev)."
+	}
+	if connected && mode == "dev" {
+		note = "Dev mode uses a local bare git repo built from examples/hello — no GitHub credentials required."
+	}
+	return map[string]any{
+		"connected":      connected,
+		"mode":           mode,
+		"login":          login,
+		"avatarUrl":      avatar,
+		"tokenSet":       tokenSet,
+		"connectedAt":    connectedAt,
+		"oauthConfigured": oauthReady,
+		"webhookURL":     strings.TrimRight(s.GitHub.PublicURL, "/") + "/v1/webhooks/github",
+		"fixtureRepo":    gh.FixtureFullName,
+		"note":           note,
+	}
+}
+
+func (s *Server) handleGitHubStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.githubStatusPayload())
+}
+
+func (s *Server) handleGitHubConnect(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Mode  string `json:"mode"`  // pat | dev
+		Token string `json:"token"` // required for pat
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		if req.Token != "" {
+			mode = "pat"
+		} else {
+			mode = "dev"
+		}
+	}
+
+	switch mode {
+	case "dev":
+		bare, err := gh.EnsureFixtureRepo(s.GitHub.DataDir, s.GitHub.FixtureSrc)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "fixture repo: " + err.Error()})
+			return
+		}
+		conn, err := s.Store.UpsertGitHubConnection("dev", "dev", "fixture:"+bare, "")
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"connection": publicConnection(conn),
+			"repos":      gh.FixtureRepos(bare),
+			"note":       "Connected in fixture (dev) mode. Link an app to " + gh.FixtureFullName + ".",
+		})
+	case "pat":
+		token := strings.TrimSpace(req.Token)
+		if token == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "token required for PAT connect"})
+			return
+		}
+		user, err := gh.NewClient(token).GetUser()
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "GitHub token rejected: " + err.Error()})
+			return
+		}
+		conn, err := s.Store.UpsertGitHubConnection("pat", user.Login, token, user.AvatarURL)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"connection": publicConnection(conn),
+			"note":       "Connected via personal access token as @" + user.Login,
+		})
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "mode must be pat or dev (use /v1/github/oauth/start for OAuth)"})
+	}
+}
+
+func (s *Server) handleGitHubDisconnect(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.ClearGitHubConnection(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"disconnected": true})
+}
+
+func (s *Server) handleGitHubRepos(w http.ResponseWriter, r *http.Request) {
+	conn, ok := s.Store.GetGitHubConnection()
+	if !ok || conn == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "GitHub not connected — POST /v1/github/connect first"})
+		return
+	}
+	if conn.Mode == "dev" {
+		bare := strings.TrimPrefix(conn.Token, "fixture:")
+		if bare == "" || bare == conn.Token {
+			var err error
+			bare, err = gh.EnsureFixtureRepo(s.GitHub.DataDir, s.GitHub.FixtureSrc)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"repos": gh.FixtureRepos(bare), "mode": "dev"})
+		return
+	}
+	repos, err := gh.NewClient(conn.Token).ListRepos()
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repos": repos, "mode": conn.Mode})
+}
+
+func (s *Server) handleGitHubOAuthStart(w http.ResponseWriter, r *http.Request) {
+	if s.GitHub.ClientID == "" || s.GitHub.ClientSecret == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "OAuth not configured",
+			"hint":  "Set BAKS_GITHUB_CLIENT_ID and BAKS_GITHUB_CLIENT_SECRET, or use PAT / fixture (dev) connect",
+		})
+		return
+	}
+	state := randomHex(16)
+	// Cookie keeps state for callback without a session store.
+	http.SetCookie(w, &http.Cookie{
+		Name:     "baks_gh_oauth_state",
+		Value:    state,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   600,
+	})
+	redirect := s.GitHub.RedirectURL
+	if redirect == "" {
+		redirect = strings.TrimRight(s.GitHub.PublicURL, "/") + "/v1/github/oauth/callback"
+	}
+	q := url.Values{}
+	q.Set("client_id", s.GitHub.ClientID)
+	q.Set("redirect_uri", redirect)
+	q.Set("scope", "repo read:user")
+	q.Set("state", state)
+	http.Redirect(w, r, "https://github.com/login/oauth/authorize?"+q.Encode(), http.StatusFound)
+}
+
+func (s *Server) handleGitHubOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	if errParam := r.URL.Query().Get("error"); errParam != "" {
+		http.Redirect(w, r, s.dashboardRedirect("github_error="+url.QueryEscape(errParam)), http.StatusFound)
+		return
+	}
+	code := r.URL.Query().Get("code")
+	state := r.URL.Query().Get("state")
+	cookie, err := r.Cookie("baks_gh_oauth_state")
+	if err != nil || cookie.Value == "" || cookie.Value != state {
+		http.Redirect(w, r, s.dashboardRedirect("github_error=invalid_state"), http.StatusFound)
+		return
+	}
+	redirect := s.GitHub.RedirectURL
+	if redirect == "" {
+		redirect = strings.TrimRight(s.GitHub.PublicURL, "/") + "/v1/github/oauth/callback"
+	}
+	token, err := gh.ExchangeCode(s.GitHub.ClientID, s.GitHub.ClientSecret, code, redirect)
+	if err != nil {
+		http.Redirect(w, r, s.dashboardRedirect("github_error="+url.QueryEscape(err.Error())), http.StatusFound)
+		return
+	}
+	user, err := gh.NewClient(token).GetUser()
+	if err != nil {
+		http.Redirect(w, r, s.dashboardRedirect("github_error="+url.QueryEscape(err.Error())), http.StatusFound)
+		return
+	}
+	if _, err := s.Store.UpsertGitHubConnection("oauth", user.Login, token, user.AvatarURL); err != nil {
+		http.Redirect(w, r, s.dashboardRedirect("github_error=store_failed"), http.StatusFound)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: "baks_gh_oauth_state", Value: "", Path: "/", MaxAge: -1})
+	http.Redirect(w, r, s.dashboardRedirect("github=connected"), http.StatusFound)
+}
+
+func (s *Server) dashboardRedirect(query string) string {
+	base := s.GitHub.DashboardURL
+	if base == "" {
+		base = "http://127.0.0.1:43121"
+	}
+	if strings.Contains(base, "?") {
+		return base + "&" + query
+	}
+	return base + "?" + query
+}
+
+func (s *Server) handleLinkRepo(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Repo          string `json:"repo"`
+		Branch        string `json:"branch"`
+		WebhookSecret string `json:"webhookSecret"`
+		AppName       string `json:"appName"`
+		Port          int    `json:"port"`
+		HealthPath    string `json:"healthPath"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	if req.Repo == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "repo required (owner/name)"})
+		return
+	}
+	if _, _, err := gh.ParseRepoFullName(req.Repo); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if req.Branch == "" {
+		req.Branch = "main"
+	}
+	if req.WebhookSecret == "" {
+		req.WebhookSecret = os.Getenv("BAKS_GITHUB_WEBHOOK_SECRET")
+	}
+	if req.WebhookSecret == "" {
+		req.WebhookSecret = randomHex(16)
+	}
+
+	id := r.PathValue("id")
+	app, ok := s.resolveApp(id)
+	if !ok {
+		// Create app from link request when id is a new slug/name.
+		name := req.AppName
+		if name == "" {
+			name = id
+		}
+		port := req.Port
+		if port <= 0 {
+			port = 8080
+		}
+		health := req.HealthPath
+		if health == "" {
+			health = "/health"
+		}
+		var err error
+		app, err = s.Store.CreateOrUpdateApp(name, slugify(name), port, health, map[string]string{})
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+
+	app, err := s.Store.LinkAppRepo(app.ID, req.Repo, req.Branch, req.WebhookSecret)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"app":        app,
+		"webhookURL": strings.TrimRight(s.GitHub.PublicURL, "/") + "/v1/webhooks/github",
+		"note":       "Repo linked. Deploy with baks deploy --name " + app.Slug + " (no --dir), or push to trigger the webhook.",
+	})
+}
+
+func (s *Server) handleUnlinkRepo(w http.ResponseWriter, r *http.Request) {
+	app, err := s.Store.UnlinkAppRepo(r.PathValue("id"))
+	if err != nil {
+		status := http.StatusBadRequest
+		if err.Error() == "app not found" {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"app": app})
+}
+
+func (s *Server) handleDeployFromRepo(w http.ResponseWriter, r *http.Request) {
+	app, ok := s.resolveApp(r.PathValue("id"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "app not found"})
+		return
+	}
+	var req struct {
+		Ref        string            `json:"ref"`
+		Env        map[string]string `json:"env"`
+		Port       int               `json:"port"`
+		HealthPath string            `json:"healthPath"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	d, app, err := s.queueGitDeploy(app, req.Ref, req.Env, req.Port, req.HealthPath)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"deploy": d, "app": app})
+}
+
+func (s *Server) queueGitDeploy(app *store.App, ref string, env map[string]string, port int, healthPath string) (*store.Deploy, *store.App, error) {
+	if app.GitHubRepo == "" {
+		return nil, nil, fmt.Errorf("app is not linked to a GitHub repo — POST /v1/apps/%s/repo first", app.Slug)
+	}
+	conn, ok := s.Store.GetGitHubConnection()
+	if !ok || conn == nil {
+		return nil, nil, fmt.Errorf("GitHub not connected")
+	}
+	if ref == "" {
+		ref = app.GitHubBranch
+	}
+	if ref == "" {
+		ref = "main"
+	}
+	if port <= 0 {
+		port = app.Port
+	}
+	if healthPath == "" {
+		healthPath = app.HealthPath
+	}
+	if env == nil {
+		env = app.Env
+	}
+	env = s.mergeAddonEnv(app.ID, env)
+	updated, err := s.Store.CreateOrUpdateApp(app.Name, app.Slug, port, healthPath, env, app.Services)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Preserve link fields on the in-memory app used for deploy creation.
+	updated.GitHubRepo = app.GitHubRepo
+	updated.GitHubBranch = app.GitHubBranch
+	updated.Env = s.mergeAddonEnv(updated.ID, updated.Env)
+	if len(app.Services) > 0 {
+		updated.Services = app.Services
+	}
+	artifactID := "git:" + app.GitHubRepo + "@" + ref
+	d, err := s.Store.CreateDeploy(updated, ref, artifactID, "deploy")
+	if err != nil {
+		return nil, nil, err
+	}
+	return d, updated, nil
+}
+
+func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "could not read body"})
+		return
+	}
+	event := r.Header.Get("X-GitHub-Event")
+	if event == "ping" {
+		writeJSON(w, http.StatusOK, map[string]string{"ok": "pong"})
+		return
+	}
+	if event != "" && event != "push" {
+		writeJSON(w, http.StatusOK, map[string]string{"ignored": event})
+		return
+	}
+
+	push, err := gh.ParsePushEvent(body)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if push.Deleted {
+		writeJSON(w, http.StatusOK, map[string]string{"ignored": "deleted ref"})
+		return
+	}
+	branch := push.Branch()
+	if branch == "" {
+		writeJSON(w, http.StatusOK, map[string]string{"ignored": "not a branch push"})
+		return
+	}
+
+	apps, err := s.Store.ListAppsByGitHubRepo(push.Repository.FullName, branch)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(apps) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"matched": 0,
+			"repo":    push.Repository.FullName,
+			"branch":  branch,
+			"note":    "No apps linked to this repo/branch",
+		})
+		return
+	}
+
+	// Verify signature against each app's secret (or skip if none configured).
+	var deploys []any
+	for i := range apps {
+		app := apps[i]
+		if err := gh.VerifySignature(app.GitHubWebhookSecret, body, r.Header.Get("X-Hub-Signature-256")); err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			return
+		}
+		ref := push.CommitSHA()
+		if ref == "" {
+			ref = branch
+		}
+		d, _, err := s.queueGitDeploy(&app, ref, nil, 0, "")
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		deploys = append(deploys, d)
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"matched": len(apps),
+		"deploys": deploys,
+		"repo":    push.Repository.FullName,
+		"branch":  branch,
+	})
+}
+
+// gitSourceForDeploy resolves clone instructions for the agent (token-bearing URL).
+func (s *Server) gitSourceForDeploy(d *store.Deploy) (map[string]any, error) {
+	if d == nil || !strings.HasPrefix(d.ArtifactID, "git:") {
+		return nil, nil
+	}
+	spec := strings.TrimPrefix(d.ArtifactID, "git:")
+	repo := d.Commit
+	ref := d.Commit
+	if at := strings.LastIndex(spec, "@"); at >= 0 {
+		repo = spec[:at]
+		ref = spec[at+1:]
+	} else {
+		repo = spec
+	}
+	conn, ok := s.Store.GetGitHubConnection()
+	if !ok || conn == nil {
+		return nil, fmt.Errorf("GitHub not connected")
+	}
+
+	out := map[string]any{
+		"repo": repo,
+		"ref":  ref,
+	}
+	if conn.Mode == "dev" {
+		bare := strings.TrimPrefix(conn.Token, "fixture:")
+		if bare == "" || bare == conn.Token {
+			var err error
+			bare, err = gh.EnsureFixtureRepo(s.GitHub.DataDir, s.GitHub.FixtureSrc)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !strings.EqualFold(repo, gh.FixtureFullName) {
+			return nil, fmt.Errorf("dev mode only serves %s (got %s)", gh.FixtureFullName, repo)
+		}
+		out["cloneURL"] = "file://" + bare
+		out["fixture"] = true
+		return out, nil
+	}
+
+	cloneURL := "https://github.com/" + repo + ".git"
+	out["cloneURL"] = gh.AuthenticatedCloneURL(cloneURL, conn.Token)
+	return out, nil
+}
+
+func publicConnection(c *store.GitHubConnection) map[string]any {
+	if c == nil {
+		return nil
+	}
+	return map[string]any{
+		"mode":        c.Mode,
+		"login":       c.Login,
+		"avatarUrl":   c.AvatarURL,
+		"connected":   c.Connected,
+		"connectedAt": c.ConnectedAt,
+		"tokenSet":    c.TokenSet,
+	}
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}

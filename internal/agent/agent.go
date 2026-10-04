@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/cloudwithbaks/baks/internal/store"
 )
 
-const Version = "0.4.0-dev"
+const Version = "0.7.0-dev"
 
 type Config struct {
 	APIURL       string
@@ -37,18 +39,27 @@ type Daemon struct {
 }
 
 type deployJob struct {
-	ID         string            `json:"id"`
-	AppID      string            `json:"appId"`
-	AppName    string            `json:"appName"`
-	Status     string            `json:"status"`
-	Kind       string            `json:"kind"`
-	Commit     string            `json:"commit"`
-	Message    string            `json:"message"`
-	ArtifactID string            `json:"artifactId"`
-	Image      string            `json:"image"`
-	Port       int               `json:"port"`
-	HealthPath string            `json:"healthPath"`
-	Env        map[string]string `json:"env"`
+	ID         string             `json:"id"`
+	AppID      string             `json:"appId"`
+	AppName    string             `json:"appName"`
+	Status     string             `json:"status"`
+	Kind       string             `json:"kind"`
+	Commit     string             `json:"commit"`
+	Message    string             `json:"message"`
+	ArtifactID string             `json:"artifactId"`
+	Image      string             `json:"image"`
+	Port       int                `json:"port"`
+	HealthPath string             `json:"healthPath"`
+	Env        map[string]string  `json:"env"`
+	Services   []store.AppService `json:"services,omitempty"`
+	Git        *gitSource         `json:"git,omitempty"`
+}
+
+type gitSource struct {
+	Repo     string `json:"repo"`
+	Ref      string `json:"ref"`
+	CloneURL string `json:"cloneURL"`
+	Fixture  bool   `json:"fixture"`
 }
 
 func Banner() string {
@@ -137,6 +148,8 @@ func Run(cfg Config) error {
 
 	// Restore / refresh proxy routes (incl. custom domains) from control plane.
 	go d.reconcileRoutesLoop()
+	// Provision / destroy managed Postgres + Redis sidecars.
+	go d.reconcileAddonsLoop()
 
 	log.Println("agent online — polling for deploy jobs")
 	for {
@@ -254,17 +267,44 @@ func (d *Daemon) reconcileRoutes() {
 	}
 	var body struct {
 		Apps []struct {
-			Slug          string   `json:"slug"`
-			HostPort      int      `json:"hostPort"`
-			Status        string   `json:"status"`
-			CustomDomains []string `json:"customDomains"`
+			Slug          string             `json:"slug"`
+			HostPort      int                `json:"hostPort"`
+			Status        string             `json:"status"`
+			CustomDomains []string           `json:"customDomains"`
+			Services      []store.AppService `json:"services"`
 		} `json:"apps"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		return
 	}
 	for _, app := range body.Apps {
-		if app.HostPort > 0 && (app.Status == "running" || app.Status == "deploying") {
+		if !(app.Status == "running" || app.Status == "deploying") {
+			continue
+		}
+		if len(app.Services) > 0 {
+			for _, svc := range app.Services {
+				if svc.HostPort > 0 {
+					key := app.Slug + "/" + svc.Name
+					d.hostPort[key] = svc.HostPort
+					if svc.HostPort >= d.nextPort {
+						d.nextPort = svc.HostPort + 1
+					}
+				}
+				if !svc.Public || svc.HostPort <= 0 {
+					continue
+				}
+				routeSlug := publicRouteSlug(app.Slug, svc)
+				var domains []string
+				if svc.Primary {
+					domains = app.CustomDomains
+				}
+				if err := d.proxy.SetRoute(routeSlug, svc.HostPort, domains); err != nil {
+					log.Printf("reconcile route %s: %v", routeSlug, err)
+				}
+			}
+			continue
+		}
+		if app.HostPort > 0 {
 			d.hostPort[app.Slug] = app.HostPort
 			if app.HostPort >= d.nextPort {
 				d.nextPort = app.HostPort + 1
@@ -341,13 +381,18 @@ func (d *Daemon) report(deployID string, payload map[string]any) error {
 }
 
 func (d *Daemon) handleJob(job *deployJob) error {
-	if job.Kind == "rollback" {
+	switch job.Kind {
+	case "rollback", "restart":
 		return d.handleRollback(job)
+	default:
+		return d.handleDeploy(job)
 	}
-	return d.handleDeploy(job)
 }
 
 func (d *Daemon) handleRollback(job *deployJob) error {
+	if len(job.Services) > 0 {
+		return d.handleMultiRollback(job)
+	}
 	slug := slugify(job.AppName)
 	containerName := "baks-" + slug
 	image := job.Image
@@ -355,9 +400,15 @@ func (d *Daemon) handleRollback(job *deployJob) error {
 		return fmt.Errorf("rollback missing previous image")
 	}
 
+	action := "Rolling back"
+	doneMsg := "Rolled back — live at "
+	if job.Kind == "restart" {
+		action = "Restarting"
+		doneMsg = "Restarted with updated env — live at "
+	}
 	_ = d.report(job.ID, map[string]any{
 		"status":  "starting",
-		"message": "Rolling back to image " + image,
+		"message": action + " image " + image,
 		"image":   image,
 	})
 
@@ -400,7 +451,7 @@ func (d *Daemon) handleRollback(job *deployJob) error {
 	publicURL := d.proxy.AppURL(slug)
 	return d.report(job.ID, map[string]any{
 		"status":    "running",
-		"message":   "Rolled back — live at " + publicURL,
+		"message":   doneMsg + publicURL,
 		"url":       publicURL,
 		"image":     image,
 		"container": containerName,
@@ -443,6 +494,10 @@ func (d *Daemon) handleDeploy(job *deployJob) error {
 	srcDir, err := d.materializeSource(job)
 	if err != nil {
 		return err
+	}
+
+	if len(job.Services) > 0 {
+		return d.handleMultiDeploy(job, srcDir)
 	}
 
 	_ = d.report(job.ID, map[string]any{
@@ -535,6 +590,13 @@ func (d *Daemon) materializeSource(job *deployJob) (string, error) {
 		return "", err
 	}
 
+	if job.Git != nil && job.Git.CloneURL != "" {
+		return d.cloneGitSource(job, dest)
+	}
+	if strings.HasPrefix(job.ArtifactID, "git:") {
+		return "", fmt.Errorf("git deploy missing clone instructions from control plane")
+	}
+
 	if strings.HasPrefix(job.ArtifactID, "path:") {
 		src := strings.TrimPrefix(job.ArtifactID, "path:")
 		if err := copyDir(src, dest); err != nil {
@@ -572,8 +634,62 @@ func (d *Daemon) materializeSource(job *deployJob) (string, error) {
 			dest = filepath.Join(dest, entries[0].Name())
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dest, "Dockerfile")); err != nil {
+	// Multi-service manifests may omit a root Dockerfile.
+	hasManifest := false
+	for _, name := range []string{"baks.toml", "baks.yaml", "baks.yml"} {
+		if _, err := os.Stat(filepath.Join(dest, name)); err == nil {
+			hasManifest = true
+			break
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dest, "Dockerfile")); err != nil && !hasManifest {
 		return "", fmt.Errorf("no Dockerfile found in uploaded source")
+	}
+	return dest, nil
+}
+
+func (d *Daemon) cloneGitSource(job *deployJob, dest string) (string, error) {
+	_ = d.report(job.ID, map[string]any{
+		"status":  "building",
+		"message": fmt.Sprintf("Cloning %s @ %s", job.Git.Repo, job.Git.Ref),
+	})
+	cloneURL := job.Git.CloneURL
+	ref := job.Git.Ref
+	if ref == "" {
+		ref = "main"
+	}
+
+	// Shallow clone then checkout ref (branch or SHA).
+	if _, err := runCmd("git", "clone", "--depth", "1", "--no-single-branch", cloneURL, dest); err != nil {
+		// Retry without depth for arbitrary SHAs / bare fixture quirks.
+		_ = os.RemoveAll(dest)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return "", err
+		}
+		if _, err := runCmd("git", "clone", cloneURL, dest); err != nil {
+			return "", fmt.Errorf("git clone: %w", err)
+		}
+	}
+	if _, err := runCmd("git", "-C", dest, "fetch", "--depth", "1", "origin", ref); err != nil {
+		// fetch may fail for already-present default branch; try checkout anyway
+		log.Printf("git fetch warning: %v", err)
+	}
+	if _, err := runCmd("git", "-C", dest, "checkout", ref); err != nil {
+		// For SHA after shallow clone, try unshallow + checkout
+		_, _ = runCmd("git", "-C", dest, "fetch", "--unshallow")
+		if _, err2 := runCmd("git", "-C", dest, "checkout", ref); err2 != nil {
+			return "", fmt.Errorf("git checkout %s: %v (also: %v)", ref, err, err2)
+		}
+	}
+	hasManifest := false
+	for _, name := range []string{"baks.toml", "baks.yaml", "baks.yml"} {
+		if _, err := os.Stat(filepath.Join(dest, name)); err == nil {
+			hasManifest = true
+			break
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dest, "Dockerfile")); err != nil && !hasManifest {
+		return "", fmt.Errorf("no Dockerfile found in cloned repo %s", job.Git.Repo)
 	}
 	return dest, nil
 }

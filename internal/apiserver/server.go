@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,13 +16,14 @@ import (
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
-const Version = "0.4.0-dev"
+const Version = "0.7.0-dev"
 
 type Server struct {
 	Store      *store.Store
 	BaseDomain string
 	ProxyPort  int
 	TLSMode    string // internal | off | acme
+	GitHub     GitHubConfig
 }
 
 func New(st *store.Store, baseDomain string, proxyPort int, tlsMode string) *Server {
@@ -78,13 +80,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/apps/{id}/rollback", s.handleRollback)
 	mux.HandleFunc("POST /v1/apps/{id}/domains", s.handleAddDomain)
 	mux.HandleFunc("DELETE /v1/apps/{id}/domains/{hostname}", s.handleRemoveDomain)
+	mux.HandleFunc("POST /v1/apps/{id}/repo", s.handleLinkRepo)
+	mux.HandleFunc("DELETE /v1/apps/{id}/repo", s.handleUnlinkRepo)
+	mux.HandleFunc("POST /v1/apps/{id}/deploy", s.handleDeployFromRepo)
 	mux.HandleFunc("GET /v1/deploys", s.handleListDeploys)
 	mux.HandleFunc("GET /v1/deploys/{id}", s.handleGetDeploy)
 	mux.HandleFunc("POST /v1/deploys", s.handleCreateDeploy)
 	mux.HandleFunc("GET /v1/artifacts/{id}", s.handleGetArtifact)
+	mux.HandleFunc("GET /v1/github/status", s.handleGitHubStatus)
+	mux.HandleFunc("POST /v1/github/connect", s.handleGitHubConnect)
+	mux.HandleFunc("DELETE /v1/github/connect", s.handleGitHubDisconnect)
+	mux.HandleFunc("GET /v1/github/repos", s.handleGitHubRepos)
+	mux.HandleFunc("GET /v1/github/oauth/start", s.handleGitHubOAuthStart)
+	mux.HandleFunc("GET /v1/github/oauth/callback", s.handleGitHubOAuthCallback)
+	mux.HandleFunc("POST /v1/webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /v1/agent/heartbeat", s.handleAgentHeartbeat)
 	mux.HandleFunc("GET /v1/agent/jobs/next", s.handleNextJob)
 	mux.HandleFunc("POST /v1/agent/deploys/{id}/events", s.handleDeployEvent)
+	s.registerAddonRoutes(mux)
 	return withCORS(mux)
 }
 
@@ -109,7 +122,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"product":       "Cloud with Baks",
 		"cli":           "baks",
-		"phase":         "tls-domains",
+		"phase":         "multi-service",
 		"controlPlane":  "ok",
 		"store":         "postgres",
 		"agent":         agentState,
@@ -119,8 +132,31 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"tlsMode":       s.TLSMode,
 		"tlsNote":       s.tlsNote(),
 		"exampleAppURL": s.AppURL("hello"),
+		"github":        s.githubStatusPayload(),
+		"addons":        s.addonsStatusPayload(),
 		"message":       msg,
 	})
+}
+
+func (s *Server) addonsStatusPayload() map[string]any {
+	addons, err := s.Store.ListAddons()
+	if err != nil {
+		return map[string]any{"count": 0, "error": err.Error()}
+	}
+	byType := map[string]int{}
+	running := 0
+	for _, a := range addons {
+		byType[a.Type]++
+		if a.Status == store.AddonStatusRunning {
+			running++
+		}
+	}
+	return map[string]any{
+		"count":   len(addons),
+		"running": running,
+		"byType":  byType,
+		"note":    "Managed Postgres/Redis sidecars on baks-net; attach to apps to inject DATABASE_URL / REDIS_URL.",
+	}
 }
 
 func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
@@ -154,7 +190,23 @@ func (s *Server) handleAppLogs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "app not found"})
 		return
 	}
-	if app.Container == "" {
+	container := app.Container
+	serviceName := r.URL.Query().Get("service")
+	if serviceName != "" && len(app.Services) > 0 {
+		found := false
+		for _, svc := range app.Services {
+			if svc.Name == serviceName {
+				container = svc.Container
+				found = true
+				break
+			}
+		}
+		if !found {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "service not found on app"})
+			return
+		}
+	}
+	if container == "" {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"appId":     app.ID,
 			"container": "",
@@ -178,7 +230,7 @@ func (s *Server) handleAppLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	follow := r.URL.Query().Get("follow") == "1" || r.URL.Query().Get("follow") == "true"
 	q := url.Values{}
-	q.Set("container", app.Container)
+	q.Set("container", container)
 	q.Set("tail", tail)
 	if follow {
 		q.Set("follow", "1")
@@ -326,7 +378,12 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 		healthPath = "/health"
 		env        = map[string]string{}
 		artifactID string
+		fromGit    bool
+		gitRepo    string
+		gitBranch  string
 	)
+
+	var services []store.AppService
 
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(64 << 20); err != nil {
@@ -345,6 +402,9 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 		}
 		if v := r.FormValue("env"); v != "" {
 			_ = json.Unmarshal([]byte(v), &env)
+		}
+		if v := r.FormValue("services"); v != "" {
+			_ = json.Unmarshal([]byte(v), &services)
 		}
 		file, hdr, err := r.FormFile("source")
 		if err != nil {
@@ -368,12 +428,16 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var req struct {
-			AppName    string            `json:"appName"`
-			Ref        string            `json:"ref"`
-			Port       int               `json:"port"`
-			HealthPath string            `json:"healthPath"`
-			Env        map[string]string `json:"env"`
-			SourcePath string            `json:"sourcePath"`
+			AppName    string             `json:"appName"`
+			Ref        string             `json:"ref"`
+			Port       int                `json:"port"`
+			HealthPath string             `json:"healthPath"`
+			Env        map[string]string  `json:"env"`
+			Services   []store.AppService `json:"services"`
+			SourcePath string             `json:"sourcePath"`
+			Source     string             `json:"source"` // "github" | ""
+			Repo       string             `json:"repo"`
+			Branch     string             `json:"branch"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
@@ -390,26 +454,104 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 		if req.Env != nil {
 			env = req.Env
 		}
-		if req.SourcePath == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "multipart source tarball or JSON sourcePath required",
-			})
-			return
+		services = req.Services
+		source := strings.ToLower(strings.TrimSpace(req.Source))
+		if source == "github" || source == "git" || req.Repo != "" {
+			fromGit = true
+			gitRepo = req.Repo
+			gitBranch = req.Branch
+		} else if req.SourcePath != "" {
+			artifactID = "path:" + req.SourcePath
+		} else {
+			// Allow deploy-from-linked-repo when app already exists.
+			fromGit = true
 		}
-		artifactID = "path:" + req.SourcePath
+	}
+	if primary := store.PrimaryService(services); primary != nil {
+		if primary.Port > 0 {
+			port = primary.Port
+		}
+		if primary.HealthPath != "" {
+			healthPath = primary.HealthPath
+		}
 	}
 
 	if appName == "" {
 		appName = "untitled-app"
 	}
+	slug := slugify(appName)
+
+	if fromGit {
+		app, ok := s.Store.GetAppBySlug(slug)
+		if !ok {
+			// Create + optional link
+			var err error
+			app, err = s.Store.CreateOrUpdateApp(appName, slug, port, healthPath, env)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			if gitRepo != "" {
+				if gitBranch == "" {
+					gitBranch = "main"
+				}
+				secret := os.Getenv("BAKS_GITHUB_WEBHOOK_SECRET")
+				if secret == "" {
+					secret = randomHex(16)
+				}
+				app, err = s.Store.LinkAppRepo(app.ID, gitRepo, gitBranch, secret)
+				if err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+					return
+				}
+			}
+		} else if gitRepo != "" {
+			if gitBranch == "" {
+				gitBranch = app.GitHubBranch
+				if gitBranch == "" {
+					gitBranch = "main"
+				}
+			}
+			secret := app.GitHubWebhookSecret
+			if secret == "" {
+				secret = os.Getenv("BAKS_GITHUB_WEBHOOK_SECRET")
+			}
+			if secret == "" {
+				secret = randomHex(16)
+			}
+			var err error
+			app, err = s.Store.LinkAppRepo(app.ID, gitRepo, gitBranch, secret)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		if app.GitHubRepo == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "app has no linked repo — pass JSON repo/source=github, or upload multipart source / sourcePath",
+			})
+			return
+		}
+		d, _, err := s.queueGitDeploy(app, ref, env, port, healthPath)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, d)
+		return
+	}
+
 	if ref == "" {
 		ref = "local"
 	}
-	slug := slugify(appName)
-	app, err := s.Store.CreateOrUpdateApp(appName, slug, port, healthPath, env)
+	app, err := s.Store.CreateOrUpdateApp(appName, slug, port, healthPath, env, services)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
+	}
+	app.Env = s.mergeAddonEnv(app.ID, app.Env)
+	if len(services) > 0 {
+		app.Services = services
 	}
 	d, err := s.Store.CreateDeploy(app, ref, artifactID, "deploy")
 	if err != nil {
@@ -421,8 +563,8 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if strings.HasPrefix(id, "path:") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path artifacts are read on the agent host"})
+	if strings.HasPrefix(id, "path:") || strings.HasPrefix(id, "git:") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path/git artifacts are materialized on the agent host"})
 		return
 	}
 	art, ok := s.Store.GetArtifact(id)
@@ -468,7 +610,28 @@ func (s *Server) handleNextJob(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	writeJSON(w, http.StatusOK, job)
+	payload := map[string]any{
+		"id":         job.ID,
+		"appId":      job.AppID,
+		"appName":    job.AppName,
+		"status":     job.Status,
+		"kind":       job.Kind,
+		"commit":     job.Commit,
+		"message":    job.Message,
+		"artifactId": job.ArtifactID,
+		"image":      job.Image,
+		"port":       job.Port,
+		"healthPath": job.HealthPath,
+		"env":        job.Env,
+		"services":   job.Services,
+	}
+	if git, err := s.gitSourceForDeploy(job); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "git source: " + err.Error()})
+		return
+	} else if git != nil {
+		payload["git"] = git
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleDeployEvent(w http.ResponseWriter, r *http.Request) {

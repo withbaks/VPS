@@ -34,6 +34,18 @@ var schemaStatements = []string{
 )`,
 	`ALTER TABLE apps ADD COLUMN IF NOT EXISTS previous_env JSONB NOT NULL DEFAULT '{}'`,
 	`ALTER TABLE apps ADD COLUMN IF NOT EXISTS custom_domains JSONB NOT NULL DEFAULT '[]'`,
+	`ALTER TABLE apps ADD COLUMN IF NOT EXISTS github_repo TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE apps ADD COLUMN IF NOT EXISTS github_branch TEXT NOT NULL DEFAULT 'main'`,
+	`ALTER TABLE apps ADD COLUMN IF NOT EXISTS github_webhook_secret TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE apps ADD COLUMN IF NOT EXISTS services JSONB NOT NULL DEFAULT '[]'`,
+	`CREATE TABLE IF NOT EXISTS github_connection (
+  id TEXT PRIMARY KEY,
+  mode TEXT NOT NULL,
+  login TEXT NOT NULL,
+  token TEXT NOT NULL DEFAULT '',
+  avatar_url TEXT NOT NULL DEFAULT '',
+  connected_at TIMESTAMPTZ NOT NULL
+)`,
 	`CREATE TABLE IF NOT EXISTS deploys (
   id TEXT PRIMARY KEY,
   app_id TEXT NOT NULL REFERENCES apps(id),
@@ -52,6 +64,7 @@ var schemaStatements = []string{
   env JSONB NOT NULL DEFAULT '{}'
 )`,
 	`CREATE INDEX IF NOT EXISTS deploys_status_created_idx ON deploys (status, created_at)`,
+	`ALTER TABLE deploys ADD COLUMN IF NOT EXISTS services JSONB NOT NULL DEFAULT '[]'`,
 	`CREATE TABLE IF NOT EXISTS artifacts (
   id TEXT PRIMARY KEY,
   filename TEXT NOT NULL,
@@ -69,6 +82,10 @@ var schemaStatements = []string{
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 )`,
+}
+
+func init() {
+	schemaStatements = append(schemaStatements, addonSchemaStatements()...)
 }
 
 type Store struct {
@@ -122,7 +139,11 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) ensureNextPort() error {
-	_, err := s.db.Exec(`INSERT INTO meta(key, value) VALUES ('next_port', '43200') ON CONFLICT (key) DO NOTHING`)
+	if _, err := s.db.Exec(`INSERT INTO meta(key, value) VALUES ('next_port', '43200') ON CONFLICT (key) DO NOTHING`); err != nil {
+		return err
+	}
+	// Addon host ports live in a separate range so they don't collide with app publish ports.
+	_, err := s.db.Exec(`INSERT INTO meta(key, value) VALUES ('next_addon_port', '43350') ON CONFLICT (key) DO NOTHING`)
 	return err
 }
 
@@ -193,7 +214,7 @@ func (s *Store) GetArtifact(id string) (*Artifact, bool) {
 	return &a, true
 }
 
-func (s *Store) CreateOrUpdateApp(name, slug string, port int, healthPath string, env map[string]string) (*App, error) {
+func (s *Store) CreateOrUpdateApp(name, slug string, port int, healthPath string, env map[string]string, services ...[]AppService) (*App, error) {
 	now := time.Now().UTC()
 	if env == nil {
 		env = map[string]string{}
@@ -201,6 +222,10 @@ func (s *Store) CreateOrUpdateApp(name, slug string, port int, healthPath string
 	envJSON, err := json.Marshal(env)
 	if err != nil {
 		return nil, err
+	}
+	var desiredServices []AppService
+	if len(services) > 0 {
+		desiredServices = services[0]
 	}
 
 	var existing App
@@ -223,17 +248,28 @@ WHERE id = $5
 		out.Env = env
 		out.Port = port
 		out.HealthPath = healthPath
+		if desiredServices != nil {
+			out.Services = cloneServices(desiredServices)
+		}
 		return out, nil
 	}
 	if err != sql.ErrNoRows {
 		return nil, err
 	}
 
+	svcJSON, err := json.Marshal(desiredServices)
+	if err != nil {
+		return nil, err
+	}
+	if svcJSON == nil {
+		svcJSON = []byte("[]")
+	}
+
 	id := fmt.Sprintf("app_%d", now.UnixNano())
 	_, err = s.db.Exec(`
-INSERT INTO apps (id, name, slug, status, url, port, host_port, health_path, env, previous_env, image, previous_image, container, custom_domains, created_at, updated_at)
-VALUES ($1,$2,$3,'pending','',$4,0,$5,$6::jsonb,'{}'::jsonb,'','','','[]'::jsonb,$7,$7)
-`, id, name, slug, port, healthPath, string(envJSON), now)
+INSERT INTO apps (id, name, slug, status, url, port, host_port, health_path, env, previous_env, image, previous_image, container, services, custom_domains, github_repo, github_branch, github_webhook_secret, created_at, updated_at)
+VALUES ($1,$2,$3,'pending','',$4,0,$5,$6::jsonb,'{}'::jsonb,'','','',$7::jsonb,'[]'::jsonb,'','main','',$8,$8)
+`, id, name, slug, port, healthPath, string(envJSON), string(svcJSON), now)
 	if err != nil {
 		return nil, err
 	}
@@ -245,6 +281,7 @@ VALUES ($1,$2,$3,'pending','',$4,0,$5,$6::jsonb,'{}'::jsonb,'','','','[]'::jsonb
 		Port:       port,
 		HealthPath: healthPath,
 		Env:        env,
+		Services:   cloneServices(desiredServices),
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}, nil
@@ -270,23 +307,43 @@ func (s *Store) CreateDeploy(app *App, commit, artifactID, kind string) (*Deploy
 		HealthPath: app.HealthPath,
 		Env:        app.Env,
 		Image:      app.Image,
+		Services:   cloneServices(app.Services),
 	}
 	if kind == "rollback" {
 		d.Image = app.PreviousImage
 		if len(app.PreviousEnv) > 0 {
 			d.Env = app.PreviousEnv
 		}
+		d.Services = rollbackServices(app.Services)
+		if primary := PrimaryService(d.Services); primary != nil && primary.Image != "" {
+			d.Image = primary.Image
+		}
 		d.Message = "Queued rollback — restoring previous image"
 		d.Commit = "rollback"
+	}
+	if kind == "restart" && len(d.Services) > 0 {
+		// Restart keeps current service images.
+		for i := range d.Services {
+			if d.Services[i].Image == "" {
+				d.Services[i].Image = app.Image
+			}
+		}
 	}
 	envJSON, err := json.Marshal(d.Env)
 	if err != nil {
 		return nil, err
 	}
+	svcJSON, err := json.Marshal(d.Services)
+	if err != nil {
+		return nil, err
+	}
+	if svcJSON == nil {
+		svcJSON = []byte("[]")
+	}
 	_, err = s.db.Exec(`
-INSERT INTO deploys (id, app_id, app_name, status, kind, commit_ref, created_at, updated_at, message, url, image, artifact_id, port, health_path, env)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,'',$9,$10,$11,$12,$13::jsonb)
-`, d.ID, d.AppID, d.AppName, d.Status, d.Kind, d.Commit, now, d.Message, d.Image, d.ArtifactID, d.Port, d.HealthPath, string(envJSON))
+INSERT INTO deploys (id, app_id, app_name, status, kind, commit_ref, created_at, updated_at, message, url, image, artifact_id, port, health_path, env, services)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,'',$9,$10,$11,$12,$13::jsonb,$14::jsonb)
+`, d.ID, d.AppID, d.AppName, d.Status, d.Kind, d.Commit, now, d.Message, d.Image, d.ArtifactID, d.Port, d.HealthPath, string(envJSON), string(svcJSON))
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +362,7 @@ func (s *Store) CreateRollback(appIDOrSlug string) (*Deploy, *App, error) {
 	if !ok || app == nil {
 		return nil, nil, fmt.Errorf("app not found")
 	}
-	if app.PreviousImage == "" {
+	if app.PreviousImage == "" && !hasPreviousServiceImage(app.Services) {
 		return nil, nil, fmt.Errorf("no previous image to roll back to")
 	}
 	d, err := s.CreateDeploy(app, "rollback", "", "rollback")
@@ -363,13 +420,13 @@ func (s *Store) UpdateDeploy(id string, upd DeployUpdate) (*Deploy, *App, error)
 	defer func() { _ = tx.Rollback() }()
 
 	var d Deploy
-	var envRaw []byte
+	var envRaw, svcRaw []byte
 	err = tx.QueryRow(`
-SELECT id, app_id, app_name, status, kind, commit_ref, created_at, updated_at, message, url, image, artifact_id, port, health_path, env
+SELECT id, app_id, app_name, status, kind, commit_ref, created_at, updated_at, message, url, image, artifact_id, port, health_path, env, services
 FROM deploys WHERE id = $1 FOR UPDATE
 `, id).Scan(
 		&d.ID, &d.AppID, &d.AppName, &d.Status, &d.Kind, &d.Commit, &d.CreatedAt, &d.UpdatedAt,
-		&d.Message, &d.URL, &d.Image, &d.ArtifactID, &d.Port, &d.HealthPath, &envRaw,
+		&d.Message, &d.URL, &d.Image, &d.ArtifactID, &d.Port, &d.HealthPath, &envRaw, &svcRaw,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil, fmt.Errorf("deploy not found")
@@ -378,6 +435,7 @@ FROM deploys WHERE id = $1 FOR UPDATE
 		return nil, nil, err
 	}
 	_ = json.Unmarshal(envRaw, &d.Env)
+	_ = json.Unmarshal(svcRaw, &d.Services)
 
 	now := time.Now().UTC()
 	if upd.Status != "" {
@@ -392,11 +450,21 @@ FROM deploys WHERE id = $1 FOR UPDATE
 	if upd.Image != "" {
 		d.Image = upd.Image
 	}
+	if len(upd.Services) > 0 {
+		d.Services = cloneServices(upd.Services)
+	}
 	d.UpdatedAt = now
 
+	depSvcJSON, err := json.Marshal(d.Services)
+	if err != nil {
+		return nil, nil, err
+	}
+	if depSvcJSON == nil {
+		depSvcJSON = []byte("[]")
+	}
 	_, err = tx.Exec(`
-UPDATE deploys SET status=$1, message=$2, url=$3, image=$4, updated_at=$5 WHERE id=$6
-`, d.Status, d.Message, d.URL, d.Image, now, d.ID)
+UPDATE deploys SET status=$1, message=$2, url=$3, image=$4, services=$5::jsonb, updated_at=$6 WHERE id=$7
+`, d.Status, d.Message, d.URL, d.Image, string(depSvcJSON), now, d.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -419,6 +487,14 @@ UPDATE deploys SET status=$1, message=$2, url=$3, image=$4, updated_at=$5 WHERE 
 		if newEnv == nil {
 			newEnv = app.Env
 		}
+		newServices := d.Services
+		if len(newServices) == 0 {
+			newServices = app.Services
+		} else if d.Kind != "rollback" {
+			newServices = mergeServicePrevious(app.Services, newServices)
+		} else {
+			newServices = swapServiceImages(app.Services, newServices)
+		}
 		if d.Kind == "rollback" {
 			// Swap current and previous so a later rollback can undo.
 			app.PreviousImage = prevImage
@@ -434,6 +510,7 @@ UPDATE deploys SET status=$1, message=$2, url=$3, image=$4, updated_at=$5 WHERE 
 			app.Image = newImage
 			app.Env = newEnv
 		}
+		app.Services = newServices
 		app.Status = "running"
 		app.URL = d.URL
 		if upd.Container != "" {
@@ -441,6 +518,20 @@ UPDATE deploys SET status=$1, message=$2, url=$3, image=$4, updated_at=$5 WHERE 
 		}
 		if upd.HostPort > 0 {
 			app.HostPort = upd.HostPort
+		}
+		if primary := PrimaryService(app.Services); primary != nil {
+			if app.Container == "" {
+				app.Container = primary.Container
+			}
+			if app.HostPort == 0 {
+				app.HostPort = primary.HostPort
+			}
+			if app.Image == "" {
+				app.Image = primary.Image
+			}
+			if app.URL == "" {
+				app.URL = primary.URL
+			}
 		}
 	case "failed":
 		app.Status = "failed"
@@ -457,10 +548,17 @@ UPDATE deploys SET status=$1, message=$2, url=$3, image=$4, updated_at=$5 WHERE 
 	if err != nil {
 		return nil, nil, err
 	}
+	appSvcJSON, err := json.Marshal(app.Services)
+	if err != nil {
+		return nil, nil, err
+	}
+	if appSvcJSON == nil {
+		appSvcJSON = []byte("[]")
+	}
 	_, err = tx.Exec(`
-UPDATE apps SET status=$1, url=$2, image=$3, previous_image=$4, container=$5, host_port=$6, env=$7::jsonb, previous_env=$8::jsonb, updated_at=$9
-WHERE id=$10
-`, app.Status, app.URL, app.Image, app.PreviousImage, app.Container, app.HostPort, string(envJSON), string(prevEnvJSON), now, app.ID)
+UPDATE apps SET status=$1, url=$2, image=$3, previous_image=$4, container=$5, host_port=$6, env=$7::jsonb, previous_env=$8::jsonb, services=$9::jsonb, updated_at=$10
+WHERE id=$11
+`, app.Status, app.URL, app.Image, app.PreviousImage, app.Container, app.HostPort, string(envJSON), string(prevEnvJSON), string(appSvcJSON), now, app.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -470,13 +568,15 @@ WHERE id=$10
 	return cloneDeploy(&d), cloneApp(&app), nil
 }
 
-const appCols = `id, name, slug, status, url, port, host_port, health_path, env, previous_env, image, previous_image, container, custom_domains, created_at, updated_at`
+const appCols = `id, name, slug, status, url, port, host_port, health_path, env, previous_env, image, previous_image, container, services, custom_domains, github_repo, github_branch, github_webhook_secret, created_at, updated_at`
 
 func (s *Store) scanApp(row *sql.Row, app *App) error {
-	var envRaw, prevEnvRaw, domainsRaw []byte
+	var envRaw, prevEnvRaw, domainsRaw, svcRaw []byte
 	err := row.Scan(
 		&app.ID, &app.Name, &app.Slug, &app.Status, &app.URL, &app.Port, &app.HostPort, &app.HealthPath,
-		&envRaw, &prevEnvRaw, &app.Image, &app.PreviousImage, &app.Container, &domainsRaw, &app.CreatedAt, &app.UpdatedAt,
+		&envRaw, &prevEnvRaw, &app.Image, &app.PreviousImage, &app.Container, &svcRaw, &domainsRaw,
+		&app.GitHubRepo, &app.GitHubBranch, &app.GitHubWebhookSecret,
+		&app.CreatedAt, &app.UpdatedAt,
 	)
 	if err != nil {
 		return err
@@ -484,6 +584,7 @@ func (s *Store) scanApp(row *sql.Row, app *App) error {
 	app.Env = map[string]string{}
 	app.PreviousEnv = map[string]string{}
 	app.CustomDomains = nil
+	app.Services = nil
 	if len(envRaw) > 0 {
 		_ = json.Unmarshal(envRaw, &app.Env)
 	}
@@ -493,6 +594,10 @@ func (s *Store) scanApp(row *sql.Row, app *App) error {
 	if len(domainsRaw) > 0 {
 		_ = json.Unmarshal(domainsRaw, &app.CustomDomains)
 	}
+	if len(svcRaw) > 0 {
+		_ = json.Unmarshal(svcRaw, &app.Services)
+	}
+	app.HasWebhookSecret = app.GitHubWebhookSecret != ""
 	return nil
 }
 
@@ -505,19 +610,24 @@ func (s *Store) ListApps() ([]App, error) {
 	var out []App
 	for rows.Next() {
 		var app App
-		var envRaw, prevEnvRaw, domainsRaw []byte
+		var envRaw, prevEnvRaw, domainsRaw, svcRaw []byte
 		if err := rows.Scan(
 			&app.ID, &app.Name, &app.Slug, &app.Status, &app.URL, &app.Port, &app.HostPort, &app.HealthPath,
-			&envRaw, &prevEnvRaw, &app.Image, &app.PreviousImage, &app.Container, &domainsRaw, &app.CreatedAt, &app.UpdatedAt,
+			&envRaw, &prevEnvRaw, &app.Image, &app.PreviousImage, &app.Container, &svcRaw, &domainsRaw,
+			&app.GitHubRepo, &app.GitHubBranch, &app.GitHubWebhookSecret,
+			&app.CreatedAt, &app.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		app.Env = map[string]string{}
 		app.PreviousEnv = map[string]string{}
 		app.CustomDomains = nil
+		app.Services = nil
 		_ = json.Unmarshal(envRaw, &app.Env)
 		_ = json.Unmarshal(prevEnvRaw, &app.PreviousEnv)
 		_ = json.Unmarshal(domainsRaw, &app.CustomDomains)
+		_ = json.Unmarshal(svcRaw, &app.Services)
+		app.HasWebhookSecret = app.GitHubWebhookSecret != ""
 		out = append(out, *cloneApp(&app))
 	}
 	return out, rows.Err()
@@ -603,7 +713,7 @@ func (s *Store) GetAppBySlug(slug string) (*App, bool) {
 
 func (s *Store) ListDeploys() ([]Deploy, error) {
 	rows, err := s.db.Query(`
-SELECT id, app_id, app_name, status, kind, commit_ref, created_at, updated_at, message, url, image, artifact_id, port, health_path, env
+SELECT id, app_id, app_name, status, kind, commit_ref, created_at, updated_at, message, url, image, artifact_id, port, health_path, env, services
 FROM deploys ORDER BY created_at DESC
 `)
 	if err != nil {
@@ -613,15 +723,16 @@ FROM deploys ORDER BY created_at DESC
 	var out []Deploy
 	for rows.Next() {
 		var d Deploy
-		var envRaw []byte
+		var envRaw, svcRaw []byte
 		if err := rows.Scan(
 			&d.ID, &d.AppID, &d.AppName, &d.Status, &d.Kind, &d.Commit, &d.CreatedAt, &d.UpdatedAt,
-			&d.Message, &d.URL, &d.Image, &d.ArtifactID, &d.Port, &d.HealthPath, &envRaw,
+			&d.Message, &d.URL, &d.Image, &d.ArtifactID, &d.Port, &d.HealthPath, &envRaw, &svcRaw,
 		); err != nil {
 			return nil, err
 		}
 		d.Env = map[string]string{}
 		_ = json.Unmarshal(envRaw, &d.Env)
+		_ = json.Unmarshal(svcRaw, &d.Services)
 		out = append(out, *cloneDeploy(&d))
 	}
 	return out, rows.Err()
@@ -629,19 +740,20 @@ FROM deploys ORDER BY created_at DESC
 
 func (s *Store) GetDeploy(id string) (*Deploy, bool) {
 	var d Deploy
-	var envRaw []byte
+	var envRaw, svcRaw []byte
 	err := s.db.QueryRow(`
-SELECT id, app_id, app_name, status, kind, commit_ref, created_at, updated_at, message, url, image, artifact_id, port, health_path, env
+SELECT id, app_id, app_name, status, kind, commit_ref, created_at, updated_at, message, url, image, artifact_id, port, health_path, env, services
 FROM deploys WHERE id = $1
 `, id).Scan(
 		&d.ID, &d.AppID, &d.AppName, &d.Status, &d.Kind, &d.Commit, &d.CreatedAt, &d.UpdatedAt,
-		&d.Message, &d.URL, &d.Image, &d.ArtifactID, &d.Port, &d.HealthPath, &envRaw,
+		&d.Message, &d.URL, &d.Image, &d.ArtifactID, &d.Port, &d.HealthPath, &envRaw, &svcRaw,
 	)
 	if err != nil {
 		return nil, false
 	}
 	d.Env = map[string]string{}
 	_ = json.Unmarshal(envRaw, &d.Env)
+	_ = json.Unmarshal(svcRaw, &d.Services)
 	return cloneDeploy(&d), true
 }
 
@@ -690,7 +802,211 @@ func cloneApp(a *App) *App {
 	if a.CustomDomains != nil {
 		cp.CustomDomains = append([]string(nil), a.CustomDomains...)
 	}
+	cp.Services = cloneServices(a.Services)
 	return &cp
+}
+
+func cloneServices(in []AppService) []AppService {
+	if in == nil {
+		return nil
+	}
+	out := make([]AppService, len(in))
+	copy(out, in)
+	return out
+}
+
+// PrimaryService returns the primary (or first public, or first) service.
+func PrimaryService(svcs []AppService) *AppService {
+	if len(svcs) == 0 {
+		return nil
+	}
+	for i := range svcs {
+		if svcs[i].Primary {
+			return &svcs[i]
+		}
+	}
+	for i := range svcs {
+		if svcs[i].Public {
+			return &svcs[i]
+		}
+	}
+	return &svcs[0]
+}
+
+func hasPreviousServiceImage(svcs []AppService) bool {
+	for _, s := range svcs {
+		if s.PreviousImage != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func rollbackServices(svcs []AppService) []AppService {
+	out := cloneServices(svcs)
+	for i := range out {
+		if out[i].PreviousImage != "" {
+			out[i].Image = out[i].PreviousImage
+		}
+	}
+	return out
+}
+
+// mergeServicePrevious copies PreviousImage from old runtime state when images change.
+func mergeServicePrevious(old, next []AppService) []AppService {
+	prevByName := map[string]AppService{}
+	for _, s := range old {
+		prevByName[s.Name] = s
+	}
+	out := cloneServices(next)
+	for i := range out {
+		if prev, ok := prevByName[out[i].Name]; ok {
+			if prev.Image != "" && out[i].Image != "" && prev.Image != out[i].Image {
+				out[i].PreviousImage = prev.Image
+			} else if out[i].PreviousImage == "" {
+				out[i].PreviousImage = prev.PreviousImage
+			}
+		}
+	}
+	return out
+}
+
+// swapServiceImages sets PreviousImage to the pre-rollback image for each service.
+func swapServiceImages(old, rolled []AppService) []AppService {
+	prevByName := map[string]AppService{}
+	for _, s := range old {
+		prevByName[s.Name] = s
+	}
+	out := cloneServices(rolled)
+	for i := range out {
+		if prev, ok := prevByName[out[i].Name]; ok {
+			out[i].PreviousImage = prev.Image
+		}
+	}
+	return out
+}
+
+func (s *Store) GetGitHubConnection() (*GitHubConnection, bool) {
+	var c GitHubConnection
+	var token string
+	err := s.db.QueryRow(`
+SELECT mode, login, token, avatar_url, connected_at
+FROM github_connection WHERE id = 'default'
+`).Scan(&c.Mode, &c.Login, &token, &c.AvatarURL, &c.ConnectedAt)
+	if err != nil {
+		return nil, false
+	}
+	c.Token = token
+	c.TokenSet = token != "" || c.Mode == "dev"
+	c.Connected = true
+	return &c, true
+}
+
+func (s *Store) UpsertGitHubConnection(mode, login, token, avatarURL string) (*GitHubConnection, error) {
+	now := time.Now().UTC()
+	_, err := s.db.Exec(`
+INSERT INTO github_connection (id, mode, login, token, avatar_url, connected_at)
+VALUES ('default', $1, $2, $3, $4, $5)
+ON CONFLICT (id) DO UPDATE SET
+  mode = EXCLUDED.mode,
+  login = EXCLUDED.login,
+  token = EXCLUDED.token,
+  avatar_url = EXCLUDED.avatar_url,
+  connected_at = EXCLUDED.connected_at
+`, mode, login, token, avatarURL, now)
+	if err != nil {
+		return nil, err
+	}
+	return &GitHubConnection{
+		Mode:        mode,
+		Login:       login,
+		AvatarURL:   avatarURL,
+		Connected:   true,
+		ConnectedAt: now,
+		TokenSet:    token != "" || mode == "dev",
+		Token:       token,
+	}, nil
+}
+
+func (s *Store) ClearGitHubConnection() error {
+	_, err := s.db.Exec(`DELETE FROM github_connection WHERE id = 'default'`)
+	return err
+}
+
+func (s *Store) LinkAppRepo(appIDOrSlug, repo, branch, webhookSecret string) (*App, error) {
+	repo = strings.TrimSpace(repo)
+	branch = strings.TrimSpace(branch)
+	if repo == "" {
+		return nil, fmt.Errorf("githubRepo required")
+	}
+	if branch == "" {
+		branch = "main"
+	}
+	app, ok := s.GetApp(appIDOrSlug)
+	if !ok {
+		app, ok = s.GetAppBySlug(appIDOrSlug)
+	}
+	if !ok || app == nil {
+		return nil, fmt.Errorf("app not found")
+	}
+	now := time.Now().UTC()
+	secret := webhookSecret
+	if secret == "" {
+		secret = app.GitHubWebhookSecret
+	}
+	_, err := s.db.Exec(`
+UPDATE apps SET github_repo = $1, github_branch = $2, github_webhook_secret = $3, updated_at = $4
+WHERE id = $5
+`, repo, branch, secret, now, app.ID)
+	if err != nil {
+		return nil, err
+	}
+	app.GitHubRepo = repo
+	app.GitHubBranch = branch
+	app.GitHubWebhookSecret = secret
+	app.HasWebhookSecret = secret != ""
+	app.UpdatedAt = now
+	return cloneApp(app), nil
+}
+
+func (s *Store) UnlinkAppRepo(appIDOrSlug string) (*App, error) {
+	app, ok := s.GetApp(appIDOrSlug)
+	if !ok {
+		app, ok = s.GetAppBySlug(appIDOrSlug)
+	}
+	if !ok || app == nil {
+		return nil, fmt.Errorf("app not found")
+	}
+	now := time.Now().UTC()
+	_, err := s.db.Exec(`
+UPDATE apps SET github_repo = '', github_branch = 'main', github_webhook_secret = '', updated_at = $1
+WHERE id = $2
+`, now, app.ID)
+	if err != nil {
+		return nil, err
+	}
+	app.GitHubRepo = ""
+	app.GitHubBranch = "main"
+	app.GitHubWebhookSecret = ""
+	app.HasWebhookSecret = false
+	app.UpdatedAt = now
+	return cloneApp(app), nil
+}
+
+func (s *Store) ListAppsByGitHubRepo(repo, branch string) ([]App, error) {
+	repo = strings.TrimSpace(strings.ToLower(repo))
+	branch = strings.TrimSpace(branch)
+	apps, err := s.ListApps()
+	if err != nil {
+		return nil, err
+	}
+	var out []App
+	for _, a := range apps {
+		if strings.EqualFold(a.GitHubRepo, repo) && (branch == "" || a.GitHubBranch == branch) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
 }
 
 func cloneDeploy(d *Deploy) *Deploy {
@@ -704,6 +1020,7 @@ func cloneDeploy(d *Deploy) *Deploy {
 			cp.Env[k] = v
 		}
 	}
+	cp.Services = cloneServices(d.Services)
 	return &cp
 }
 
