@@ -16,7 +16,7 @@ import (
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
-const Version = "0.7.0-dev"
+const Version = "0.11.0-dev"
 
 type Server struct {
 	Store      *store.Store
@@ -98,6 +98,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/agent/jobs/next", s.handleNextJob)
 	mux.HandleFunc("POST /v1/agent/deploys/{id}/events", s.handleDeployEvent)
 	s.registerAddonRoutes(mux)
+	s.registerSecretRoutes(mux)
+	s.registerMetricRoutes(mux)
+	s.registerPreviewRoutes(mux)
+	s.registerScaleRoutes(mux)
 	return withCORS(mux)
 }
 
@@ -122,7 +126,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"product":       "Cloud with Baks",
 		"cli":           "baks",
-		"phase":         "multi-service",
+		"phase":         "richer-rollouts",
 		"controlPlane":  "ok",
 		"store":         "postgres",
 		"agent":         agentState,
@@ -134,6 +138,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"exampleAppURL": s.AppURL("hello"),
 		"github":        s.githubStatusPayload(),
 		"addons":        s.addonsStatusPayload(),
+		"secrets":       s.secretsStatusPayload(),
+		"metrics":       s.Store.MetricsStatusPayload(),
+		"previews":      s.policyStatusPayload(),
+		"scaling":       s.Store.ScalingStatusPayload(),
+		"rollouts":      s.Store.RolloutsStatusPayload(),
 		"message":       msg,
 	})
 }
@@ -159,13 +168,49 @@ func (s *Server) addonsStatusPayload() map[string]any {
 	}
 }
 
+func (s *Server) secretsStatusPayload() map[string]any {
+	box := s.Store.SecretBox()
+	if box == nil {
+		return map[string]any{"configured": false, "note": "Secrets encryption not initialized"}
+	}
+	return map[string]any{
+		"configured": true,
+		"cipher":     "AES-256-GCM",
+		"keySource":  box.Source,
+		"note":       "App secrets encrypted at rest; injected only at deploy/restart. List masks values; reveal is audited.",
+	}
+}
+
+func (s *Server) publicApp(app *store.App) *store.App {
+	if app == nil {
+		return nil
+	}
+	out := *app
+	out.Env = s.Store.StripSecretKeys(app.ID, app.Env)
+	out.PreviousEnv = s.Store.StripSecretKeys(app.ID, app.PreviousEnv)
+	return &out
+}
+
 func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
+	_, _ = s.Store.ExpireDuePreviews()
+	includePreviews := r.URL.Query().Get("previews") == "1" || r.URL.Query().Get("previews") == "true"
 	apps, err := s.Store.ListApps()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+	out := make([]*store.App, 0, len(apps))
+	for i := range apps {
+		a := &apps[i]
+		if a.Status == "destroyed" {
+			continue
+		}
+		if !includePreviews && a.Kind == "preview" {
+			continue
+		}
+		out = append(out, s.publicApp(a))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out})
 }
 
 func (s *Server) resolveApp(id string) (*store.App, bool) {
@@ -181,7 +226,7 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "app not found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, app)
+	writeJSON(w, http.StatusOK, s.publicApp(app))
 }
 
 func (s *Server) handleAppLogs(w http.ResponseWriter, r *http.Request) {
@@ -381,6 +426,9 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 		fromGit    bool
 		gitRepo    string
 		gitBranch  string
+		preview    bool
+		previewKey string
+		strategy   string
 	)
 
 	var services []store.AppService
@@ -392,6 +440,9 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 		}
 		appName = r.FormValue("appName")
 		ref = r.FormValue("ref")
+		strategy = r.FormValue("strategy")
+		preview = r.FormValue("preview") == "1" || strings.EqualFold(r.FormValue("preview"), "true")
+		previewKey = firstNonEmpty(r.FormValue("previewKey"), r.FormValue("pr"), r.FormValue("key"))
 		if v := r.FormValue("port"); v != "" {
 			if p, err := strconv.Atoi(v); err == nil {
 				port = p
@@ -438,6 +489,10 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 			Source     string             `json:"source"` // "github" | ""
 			Repo       string             `json:"repo"`
 			Branch     string             `json:"branch"`
+			Preview    bool               `json:"preview"`
+			PreviewKey string             `json:"previewKey"`
+			PR         any                `json:"pr"`
+			Strategy   string             `json:"strategy"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
@@ -445,6 +500,9 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 		}
 		appName = req.AppName
 		ref = req.Ref
+		strategy = req.Strategy
+		preview = req.Preview
+		previewKey = firstNonEmpty(req.PreviewKey, stringifyAny(req.PR))
 		if req.Port > 0 {
 			port = req.Port
 		}
@@ -467,6 +525,13 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 			fromGit = true
 		}
 	}
+	if strategy != "" {
+		if store.NormalizeStrategy(strategy) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "strategy must be rolling or recreate"})
+			return
+		}
+		strategy = store.NormalizeStrategy(strategy)
+	}
 	if primary := store.PrimaryService(services); primary != nil {
 		if primary.Port > 0 {
 			port = primary.Port
@@ -479,6 +544,28 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 	if appName == "" {
 		appName = "untitled-app"
 	}
+
+	if preview {
+		if previewKey == "" {
+			previewKey = fmt.Sprintf("manual-%d", time.Now().UTC().Unix()%100000)
+		}
+		d, prev, err := s.queuePreviewDeploy(appName, previewKey, ref, env, port, healthPath, services, artifactID, fromGit, gitRepo, gitBranch)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"id":      d.ID,
+			"status":  d.Status,
+			"message": d.Message,
+			"kind":    d.Kind,
+			"url":     s.AppURL(prev.Slug),
+			"preview": s.publicApp(prev),
+			"deploy":  d,
+		})
+		return
+	}
+
 	slug := slugify(appName)
 
 	if fromGit {
@@ -532,7 +619,7 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		d, _, err := s.queueGitDeploy(app, ref, env, port, healthPath)
+		d, _, err := s.queueGitDeploy(app, ref, env, port, healthPath, strategy)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -553,7 +640,7 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 	if len(services) > 0 {
 		app.Services = services
 	}
-	d, err := s.Store.CreateDeploy(app, ref, artifactID, "deploy")
+	d, err := s.Store.CreateDeployWithStrategy(app, ref, artifactID, "deploy", strategy)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -601,6 +688,7 @@ func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNextJob(w http.ResponseWriter, r *http.Request) {
+	_, _ = s.Store.ExpireDuePreviews()
 	job, err := s.Store.ClaimNextJob()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -610,20 +698,71 @@ func (s *Server) handleNextJob(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	// Decrypt secrets into the agent payload only — never persist plaintext in deploys.env.
+	runtimeEnv := s.mergeRuntimeEnv(job.AppID, job.Env)
+	appSlug := slugify(job.AppName)
+	if app, ok := s.Store.GetApp(job.AppID); ok && app != nil && app.Slug != "" {
+		appSlug = app.Slug
+		// Prefer parent secrets for preview apps.
+		secretAppID := app.ID
+		if app.Kind == "preview" && app.ParentAppID != "" {
+			secretAppID = app.ParentAppID
+		}
+		runtimeEnv = s.mergeRuntimeEnv(secretAppID, job.Env)
+	}
+	replicas := store.EffectiveReplicas(job.Replicas)
+	scaleService := job.ScaleService
+	previousImage := ""
+	if n, svc, ok := store.ParseScaleCommit(job.Commit); ok {
+		replicas = store.EffectiveReplicas(n)
+		if svc != "" {
+			scaleService = svc
+		}
+	}
+	if app, ok := s.Store.GetApp(job.AppID); ok && app != nil {
+		previousImage = app.PreviousImage
+		if job.Kind != "scale" {
+			replicas = store.EffectiveReplicas(app.Replicas)
+		} else if replicas < 1 {
+			replicas = store.EffectiveReplicas(app.Replicas)
+		}
+		if scaleService == "" && job.Kind == "scale" && len(app.Services) > 0 {
+			if primary := store.PrimaryService(app.Services); primary != nil {
+				scaleService = primary.Name
+			}
+		}
+		if len(job.Services) > 0 {
+			job.Services = store.MergeServiceReplicas(app.Services, job.Services)
+		}
+		// For rolling abort, the "previous" image is whatever is currently live
+		// before this deploy completes (apps.image). Rollback jobs already target
+		// PreviousImage as job.Image — pass the current image so abort can restore.
+		if job.Kind == "deploy" || job.Kind == "restart" {
+			previousImage = app.Image
+		} else if job.Kind == "rollback" {
+			previousImage = app.Image // current (pre-rollback) image for abort restore
+		}
+	}
+	strategy := store.ResolveStrategy(job.Strategy, replicas, job.Kind)
 	payload := map[string]any{
-		"id":         job.ID,
-		"appId":      job.AppID,
-		"appName":    job.AppName,
-		"status":     job.Status,
-		"kind":       job.Kind,
-		"commit":     job.Commit,
-		"message":    job.Message,
-		"artifactId": job.ArtifactID,
-		"image":      job.Image,
-		"port":       job.Port,
-		"healthPath": job.HealthPath,
-		"env":        job.Env,
-		"services":   job.Services,
+		"id":            job.ID,
+		"appId":         job.AppID,
+		"appName":       job.AppName,
+		"appSlug":       appSlug,
+		"status":        job.Status,
+		"kind":          job.Kind,
+		"commit":        job.Commit,
+		"message":       job.Message,
+		"artifactId":    job.ArtifactID,
+		"image":         job.Image,
+		"port":          job.Port,
+		"healthPath":    job.HealthPath,
+		"env":           runtimeEnv,
+		"services":      job.Services,
+		"replicas":      replicas,
+		"scaleService":  scaleService,
+		"strategy":      strategy,
+		"previousImage": previousImage,
 	}
 	if git, err := s.gitSourceForDeploy(job); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "git source: " + err.Error()})

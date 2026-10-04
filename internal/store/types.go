@@ -18,6 +18,9 @@ type AppService struct {
 	Container     string `json:"container,omitempty"`
 	URL           string `json:"url,omitempty"`
 	NetworkAlias  string `json:"networkAlias,omitempty"` // private DNS name on baks-net
+	Replicas      int    `json:"replicas,omitempty"`     // desired replicas for this service (default 1)
+	ReplicaPorts  []int  `json:"replicaPorts,omitempty"` // host ports for each replica (LB upstreams)
+	Containers    []string `json:"containers,omitempty"`  // container names for replicas
 }
 
 type App struct {
@@ -25,6 +28,7 @@ type App struct {
 	Name                string            `json:"name"`
 	Slug                string            `json:"slug"`
 	Status              string            `json:"status"`
+	Kind                string            `json:"kind,omitempty"` // production | preview
 	URL                 string            `json:"url,omitempty"`
 	Port                int               `json:"port"`
 	HostPort            int               `json:"hostPort,omitempty"`
@@ -34,14 +38,30 @@ type App struct {
 	Image               string            `json:"image,omitempty"`
 	PreviousImage       string            `json:"previousImage,omitempty"`
 	Container           string            `json:"container,omitempty"`
+	Replicas            int               `json:"replicas"`                    // desired container replicas (single-service; default 1)
+	ReplicaPorts        []int             `json:"replicaPorts,omitempty"`      // host ports for LB upstreams
+	Containers          []string          `json:"containers,omitempty"`        // replica container names
 	Services            []AppService      `json:"services,omitempty"`
 	CustomDomains       []string          `json:"customDomains,omitempty"`
 	GitHubRepo          string            `json:"githubRepo,omitempty"`
 	GitHubBranch        string            `json:"githubBranch,omitempty"`
 	GitHubWebhookSecret string            `json:"-"` // never expose raw secret in JSON
 	HasWebhookSecret    bool              `json:"hasWebhookSecret,omitempty"`
+	ParentAppID         string            `json:"parentAppId,omitempty"`
+	ParentSlug          string            `json:"parentSlug,omitempty"`
+	PreviewKey          string            `json:"previewKey,omitempty"` // e.g. pr-12, branch-feat-x
+	PreviewRef          string            `json:"previewRef,omitempty"` // git ref / SHA
+	ExpiresAt           *time.Time        `json:"expiresAt,omitempty"`
 	CreatedAt           time.Time         `json:"createdAt"`
 	UpdatedAt           time.Time         `json:"updatedAt"`
+}
+
+// DeployPolicy controls which refs ship to production vs ephemeral previews.
+type DeployPolicy struct {
+	ProductionBranches       []string `json:"productionBranches"`
+	PreviewPullRequests      bool     `json:"previewPullRequests"`
+	PreviewNonProdBranches   bool     `json:"previewNonProductionBranches"`
+	PreviewTTLHours          int      `json:"previewTTLHours"`
 }
 
 // GitHubConnection is the single-operator GitHub link for this control plane.
@@ -72,6 +92,13 @@ type Deploy struct {
 	HealthPath string            `json:"healthPath"`
 	Env        map[string]string `json:"env,omitempty"`
 	Services   []AppService      `json:"services,omitempty"`
+	Replicas   int               `json:"replicas,omitempty"`
+	ScaleService string          `json:"scaleService,omitempty"` // optional named service for multi-service scale
+	Strategy         string `json:"strategy,omitempty"`         // rolling | recreate
+	ReplicasUpdated  int    `json:"replicasUpdated,omitempty"`  // rollout progress
+	ReplicasTotal    int    `json:"replicasTotal,omitempty"`
+	Step             string `json:"step,omitempty"` // human-readable current step
+	PreviousImage    string `json:"previousImage,omitempty"` // agent payload only (not persisted)
 }
 
 type Artifact struct {
@@ -91,13 +118,20 @@ type AgentInfo struct {
 }
 
 type DeployUpdate struct {
-	Status    string       `json:"status"`
-	Message   string       `json:"message"`
-	URL       string       `json:"url"`
-	Image     string       `json:"image"`
-	Container string       `json:"container"`
-	HostPort  int          `json:"hostPort"`
-	Services  []AppService `json:"services,omitempty"`
+	Status       string       `json:"status"`
+	Message      string       `json:"message"`
+	URL          string       `json:"url"`
+	Image        string       `json:"image"`
+	Container    string       `json:"container"`
+	HostPort     int          `json:"hostPort"`
+	Replicas     int          `json:"replicas,omitempty"`
+	ReplicaPorts []int        `json:"replicaPorts,omitempty"`
+	Containers   []string     `json:"containers,omitempty"`
+	Services     []AppService `json:"services,omitempty"`
+	Strategy         string `json:"strategy,omitempty"`
+	ReplicasUpdated  int    `json:"replicasUpdated,omitempty"`
+	ReplicasTotal    int    `json:"replicasTotal,omitempty"`
+	Step             string `json:"step,omitempty"`
 }
 
 // Addon is a managed Postgres or Redis sidecar on the VPS.

@@ -19,7 +19,7 @@ const (
 
 type route struct {
 	Slug          string
-	HostPort      int
+	HostPorts     []int
 	CustomDomains []string
 }
 
@@ -68,18 +68,33 @@ func (p *Proxy) CARootPath() string {
 	return filepath.Join(p.dataDir, "caddy", "pki", "authorities", "local", "root.crt")
 }
 
-func (p *Proxy) SetRoute(slug string, hostPort int, customDomains []string) error {
+// SetRoute installs or updates a host route with one or more upstream host ports (round-robin LB).
+func (p *Proxy) SetRoute(slug string, hostPorts []int, customDomains []string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	ports := normalizePorts(hostPorts)
+	if len(ports) == 0 {
+		return fmt.Errorf("SetRoute %s: no host ports", slug)
+	}
 	domains := dedupeHostnames(customDomains)
-	if prev, ok := p.routes[slug]; ok && prev.HostPort == hostPort && sameStrings(prev.CustomDomains, domains) {
+	if prev, ok := p.routes[slug]; ok && sameInts(prev.HostPorts, ports) && sameStrings(prev.CustomDomains, domains) {
 		return nil
 	}
 	p.routes[slug] = route{
 		Slug:          slug,
-		HostPort:      hostPort,
+		HostPorts:     ports,
 		CustomDomains: domains,
 	}
+	return p.rewriteAndReloadLocked()
+}
+
+func (p *Proxy) RemoveRoute(slug string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.routes[slug]; !ok {
+		return nil
+	}
+	delete(p.routes, slug)
 	return p.rewriteAndReloadLocked()
 }
 
@@ -93,6 +108,35 @@ func sameStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func sameInts(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizePorts(in []int) []int {
+	seen := map[int]struct{}{}
+	var out []int
+	for _, p := range in {
+		if p <= 0 {
+			continue
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	sort.Ints(out)
+	return out
 }
 
 func (p *Proxy) AppURL(slug string) string {
@@ -228,29 +272,39 @@ func (p *Proxy) writeCaddyfileLocked() error {
 		hosts := []string{fmt.Sprintf("%s.%s", slug, p.baseDomain)}
 		hosts = append(hosts, rt.CustomDomains...)
 		for _, host := range hosts {
-			b.WriteString(p.siteBlock(host, rt.HostPort))
+			b.WriteString(p.siteBlock(host, rt.HostPorts))
 		}
 	}
 
 	return os.WriteFile(filepath.Join(p.dir, "Caddyfile"), []byte(b.String()), 0o644)
 }
 
-func (p *Proxy) siteBlock(host string, hostPort int) string {
+func (p *Proxy) siteBlock(host string, hostPorts []int) string {
 	var b strings.Builder
+	upstreams := make([]string, 0, len(hostPorts))
+	for _, port := range hostPorts {
+		upstreams = append(upstreams, fmt.Sprintf("127.0.0.1:%d", port))
+	}
+	proxyLine := "\treverse_proxy " + strings.Join(upstreams, " ")
+	if len(upstreams) > 1 {
+		proxyLine += " {\n\t\tlb_policy round_robin\n\t}"
+	}
+	proxyLine += "\n"
+
 	switch p.tlsMode {
 	case TLSModeOff:
 		b.WriteString(fmt.Sprintf("http://%s:%d {\n", host, p.listenPort))
-		b.WriteString(fmt.Sprintf("\treverse_proxy 127.0.0.1:%d\n", hostPort))
+		b.WriteString(proxyLine)
 		b.WriteString("}\n\n")
 	case TLSModeACME:
 		// Hostname only — Caddy binds https_port; obtains Let's Encrypt when DNS allows.
 		b.WriteString(fmt.Sprintf("%s {\n", host))
-		b.WriteString(fmt.Sprintf("\treverse_proxy 127.0.0.1:%d\n", hostPort))
+		b.WriteString(proxyLine)
 		b.WriteString("}\n\n")
 	default:
 		b.WriteString(fmt.Sprintf("%s {\n", host))
 		b.WriteString("\ttls internal\n")
-		b.WriteString(fmt.Sprintf("\treverse_proxy 127.0.0.1:%d\n", hostPort))
+		b.WriteString(proxyLine)
 		b.WriteString("}\n\n")
 	}
 	return b.String()

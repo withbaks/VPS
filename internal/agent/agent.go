@@ -15,7 +15,7 @@ import (
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
-const Version = "0.7.0-dev"
+const Version = "0.11.0-dev"
 
 type Config struct {
 	APIURL       string
@@ -42,6 +42,7 @@ type deployJob struct {
 	ID         string             `json:"id"`
 	AppID      string             `json:"appId"`
 	AppName    string             `json:"appName"`
+	AppSlug    string             `json:"appSlug"`
 	Status     string             `json:"status"`
 	Kind       string             `json:"kind"`
 	Commit     string             `json:"commit"`
@@ -50,9 +51,14 @@ type deployJob struct {
 	Image      string             `json:"image"`
 	Port       int                `json:"port"`
 	HealthPath string             `json:"healthPath"`
-	Env        map[string]string  `json:"env"`
-	Services   []store.AppService `json:"services,omitempty"`
-	Git        *gitSource         `json:"git,omitempty"`
+	Env          map[string]string  `json:"env"`
+	Services     []store.AppService `json:"services,omitempty"`
+	Replicas     int                `json:"replicas,omitempty"`
+	ScaleService string             `json:"scaleService,omitempty"`
+	Strategy      string    `json:"strategy,omitempty"`
+	PreviousImage string    `json:"previousImage,omitempty"`
+	BatchSize     int       `json:"batchSize,omitempty"`
+	Git           *gitSource `json:"git,omitempty"`
 }
 
 type gitSource struct {
@@ -150,6 +156,8 @@ func Run(cfg Config) error {
 	go d.reconcileRoutesLoop()
 	// Provision / destroy managed Postgres + Redis sidecars.
 	go d.reconcileAddonsLoop()
+	// Sample Docker CPU / memory / restarts for managed apps.
+	go d.metricsLoop()
 
 	log.Println("agent online — polling for deploy jobs")
 	for {
@@ -189,10 +197,25 @@ func (d *Daemon) serveLocalHTTP() {
 		_, _ = w.Write([]byte(`{"status":"ok","service":"baks-agent"}`))
 	})
 	mux.HandleFunc("GET /v1/logs", d.handleLogs)
+	mux.HandleFunc("GET /v1/metrics", d.handleLocalMetrics)
 	log.Printf("agent log server listening on %s", d.cfg.ListenAddr)
 	if err := http.ListenAndServe(d.cfg.ListenAddr, mux); err != nil {
 		log.Printf("agent log server error: %v", err)
 	}
+}
+
+func (d *Daemon) handleLocalMetrics(w http.ResponseWriter, r *http.Request) {
+	samples, err := collectDockerMetrics()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"samples":  samples,
+		"interval": metricsInterval.String(),
+		"note":     "Live Docker stats from this agent (also posted to the control plane).",
+	})
 }
 
 func (d *Daemon) handleLogs(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +280,7 @@ func (d *Daemon) reconcileRoutesLoop() {
 }
 
 func (d *Daemon) reconcileRoutes() {
-	resp, err := d.client.Get(d.cfg.APIURL + "/v1/apps")
+	resp, err := d.client.Get(d.cfg.APIURL + "/v1/apps?previews=1")
 	if err != nil {
 		return
 	}
@@ -269,6 +292,8 @@ func (d *Daemon) reconcileRoutes() {
 		Apps []struct {
 			Slug          string             `json:"slug"`
 			HostPort      int                `json:"hostPort"`
+			ReplicaPorts  []int              `json:"replicaPorts"`
+			Replicas      int                `json:"replicas"`
 			Status        string             `json:"status"`
 			CustomDomains []string           `json:"customDomains"`
 			Services      []store.AppService `json:"services"`
@@ -278,19 +303,28 @@ func (d *Daemon) reconcileRoutes() {
 		return
 	}
 	for _, app := range body.Apps {
-		if !(app.Status == "running" || app.Status == "deploying") {
+		if app.Status == "destroyed" || app.Status == "destroying" {
+			continue
+		}
+		// Only reconcile when running. During deploy/scale the DB still has the
+		// previous replicaPorts; rewriting Caddy from that would undo drain.
+		if app.Status != "running" {
 			continue
 		}
 		if len(app.Services) > 0 {
 			for _, svc := range app.Services {
-				if svc.HostPort > 0 {
-					key := app.Slug + "/" + svc.Name
-					d.hostPort[key] = svc.HostPort
-					if svc.HostPort >= d.nextPort {
-						d.nextPort = svc.HostPort + 1
+				ports := svc.ReplicaPorts
+				if len(ports) == 0 && svc.HostPort > 0 {
+					ports = []int{svc.HostPort}
+				}
+				for i, p := range ports {
+					key := portKey(app.Slug, svc.Name, i+1)
+					d.hostPort[key] = p
+					if p >= d.nextPort {
+						d.nextPort = p + 1
 					}
 				}
-				if !svc.Public || svc.HostPort <= 0 {
+				if !svc.Public || len(ports) == 0 {
 					continue
 				}
 				routeSlug := publicRouteSlug(app.Slug, svc)
@@ -298,18 +332,25 @@ func (d *Daemon) reconcileRoutes() {
 				if svc.Primary {
 					domains = app.CustomDomains
 				}
-				if err := d.proxy.SetRoute(routeSlug, svc.HostPort, domains); err != nil {
+				if err := d.proxy.SetRoute(routeSlug, ports, domains); err != nil {
 					log.Printf("reconcile route %s: %v", routeSlug, err)
 				}
 			}
 			continue
 		}
-		if app.HostPort > 0 {
-			d.hostPort[app.Slug] = app.HostPort
-			if app.HostPort >= d.nextPort {
-				d.nextPort = app.HostPort + 1
+		ports := app.ReplicaPorts
+		if len(ports) == 0 && app.HostPort > 0 {
+			ports = []int{app.HostPort}
+		}
+		for i, p := range ports {
+			key := portKey(app.Slug, "", i+1)
+			d.hostPort[key] = p
+			if p >= d.nextPort {
+				d.nextPort = p + 1
 			}
-			if err := d.proxy.SetRoute(app.Slug, app.HostPort, app.CustomDomains); err != nil {
+		}
+		if len(ports) > 0 {
+			if err := d.proxy.SetRoute(app.Slug, ports, app.CustomDomains); err != nil {
 				log.Printf("reconcile route %s: %v", app.Slug, err)
 			}
 		}
@@ -384,17 +425,63 @@ func (d *Daemon) handleJob(job *deployJob) error {
 	switch job.Kind {
 	case "rollback", "restart":
 		return d.handleRollback(job)
+	case "scale":
+		return d.handleScale(job)
+	case "destroy":
+		return d.handleDestroy(job)
 	default:
 		return d.handleDeploy(job)
 	}
+}
+
+func (d *Daemon) jobSlug(job *deployJob) string {
+	if job.AppSlug != "" {
+		return slugify(job.AppSlug)
+	}
+	return slugify(job.AppName)
+}
+
+func (d *Daemon) handleDestroy(job *deployJob) error {
+	slug := d.jobSlug(job)
+	_ = d.report(job.ID, map[string]any{
+		"status":  "starting",
+		"message": "Tearing down preview containers and routes for " + slug,
+	})
+
+	// Multi-service: stop replica + legacy containers and remove public routes.
+	if len(job.Services) > 0 {
+		for _, svc := range job.Services {
+			d.drainExtraReplicas(slug, svc.Name, 0)
+			dockerStopRemove(legacyContainerName(slug, svc.Name))
+			routeSlug := publicRouteSlug(slug, svc)
+			_ = d.proxy.RemoveRoute(routeSlug)
+			delete(d.hostPort, slug+"/"+svc.Name)
+		}
+	} else {
+		d.drainExtraReplicas(slug, "", 0)
+		dockerStopRemove(legacyContainerName(slug, ""))
+		_ = d.proxy.RemoveRoute(slug)
+		delete(d.hostPort, slug)
+	}
+
+	// Also sweep any leftover containers labeled for this app slug.
+	_, _ = runCmd("bash", "-lc", fmt.Sprintf(
+		`docker ps -aq --filter label=baks.app=%s --filter label=baks.managed=true | xargs -r docker rm -f`,
+		slug,
+	))
+
+	return d.report(job.ID, map[string]any{
+		"status":  "destroyed",
+		"message": "Destroyed " + slug + " — routes and containers removed",
+		"url":     "",
+	})
 }
 
 func (d *Daemon) handleRollback(job *deployJob) error {
 	if len(job.Services) > 0 {
 		return d.handleMultiRollback(job)
 	}
-	slug := slugify(job.AppName)
-	containerName := "baks-" + slug
+	slug := d.jobSlug(job)
 	image := job.Image
 	if image == "" {
 		return fmt.Errorf("rollback missing previous image")
@@ -406,56 +493,63 @@ func (d *Daemon) handleRollback(job *deployJob) error {
 		action = "Restarting"
 		doneMsg = "Restarted with updated env — live at "
 	}
+	replicas := jobReplicas(job)
+	strategy := jobStrategy(job)
 	_ = d.report(job.ID, map[string]any{
-		"status":  "starting",
-		"message": action + " image " + image,
-		"image":   image,
+		"status":          "starting",
+		"message":         fmt.Sprintf("%s image %s (%d replica(s), %s)", action, image, replicas, strategy),
+		"image":           image,
+		"strategy":        strategy,
+		"replicasTotal":   replicas,
+		"replicasUpdated": 0,
+		"step":            "starting",
 	})
 
 	if err := dockerPull(image); err != nil {
 		log.Printf("pull warning (may already be local): %v", err)
 	}
-
-	hostPort := d.allocatePort(slug)
-	env := map[string]string{}
-	for k, v := range job.Env {
-		env[k] = v
-	}
-	if _, ok := env["PORT"]; !ok {
-		env["PORT"] = fmt.Sprintf("%d", job.Port)
-	}
-
-	if err := dockerRun(runOpts{
-		Name:          containerName,
-		Slug:          slug,
-		Image:         image,
-		HostPort:      hostPort,
-		ContainerPort: job.Port,
-		Env:           env,
-		HealthPath:    job.HealthPath,
-	}); err != nil {
+	if err := ensureDockerNetwork(dockerNetwork); err != nil {
 		return err
 	}
 
-	directURL := fmt.Sprintf("http://127.0.0.1:%d%s", hostPort, job.HealthPath)
-	if err := waitHealthy(containerName, 45*time.Second); err != nil {
-		if probeErr := httpProbe(directURL, 20*time.Second); probeErr != nil {
-			return fmt.Errorf("%v; probe: %v", err, probeErr)
-		}
+	health := job.HealthPath
+	if health == "" {
+		health = "/health"
 	}
-
-	domains := d.fetchCustomDomains(slug)
-	if err := d.proxy.SetRoute(slug, hostPort, domains); err != nil {
-		return fmt.Errorf("caddy route: %w", err)
+	result, err := d.reconcileReplicas(replicaPlan{
+		Slug:          slug,
+		Service:       "",
+		Image:         image,
+		PreviousImage: job.PreviousImage,
+		ContainerPort: job.Port,
+		HealthPath:    health,
+		Env:           job.Env,
+		Replicas:      replicas,
+		Public:        true,
+		Primary:       true,
+		Domains:       d.fetchCustomDomains(slug),
+		Strategy:      strategy,
+		BatchSize:     job.BatchSize,
+		DeployID:      job.ID,
+	})
+	if err != nil {
+		return err
 	}
 	publicURL := d.proxy.AppURL(slug)
 	return d.report(job.ID, map[string]any{
-		"status":    "running",
-		"message":   doneMsg + publicURL,
-		"url":       publicURL,
-		"image":     image,
-		"container": containerName,
-		"hostPort":  hostPort,
+		"status":          "running",
+		"message":         doneMsg + publicURL,
+		"url":             publicURL,
+		"image":           image,
+		"container":       result.Containers[0],
+		"hostPort":        result.Ports[0],
+		"replicas":        replicas,
+		"replicaPorts":    result.Ports,
+		"containers":      result.Containers,
+		"strategy":        strategy,
+		"replicasUpdated": replicas,
+		"replicasTotal":   replicas,
+		"step":            "complete",
 	})
 }
 
@@ -478,8 +572,7 @@ func (d *Daemon) fetchCustomDomains(slug string) []string {
 }
 
 func (d *Daemon) handleDeploy(job *deployJob) error {
-	slug := slugify(job.AppName)
-	containerName := "baks-" + slug
+	slug := d.jobSlug(job)
 	tag := strings.TrimPrefix(job.ID, "dep_")
 	if len(tag) > 12 {
 		tag = tag[:12]
@@ -515,61 +608,67 @@ func (d *Daemon) handleDeploy(job *deployJob) error {
 		return fmt.Errorf("push to local registry: %w", err)
 	}
 
-	hostPort := d.allocatePort(slug)
+	replicas := jobReplicas(job)
+	strategy := jobStrategy(job)
 	_ = d.report(job.ID, map[string]any{
-		"status":  "starting",
-		"message": fmt.Sprintf("Starting container on host port %d", hostPort),
-		"image":   image,
+		"status":          "starting",
+		"message":         fmt.Sprintf("Starting %d replica(s) (%s)", replicas, strategy),
+		"image":           image,
+		"strategy":        strategy,
+		"replicasTotal":   replicas,
+		"replicasUpdated": 0,
+		"step":            "starting",
 	})
 
-	env := map[string]string{}
-	for k, v := range job.Env {
-		env[k] = v
+	health := job.HealthPath
+	if health == "" {
+		health = "/health"
 	}
-	if _, ok := env["PORT"]; !ok {
-		env["PORT"] = fmt.Sprintf("%d", job.Port)
-	}
-
-	if err := dockerRun(runOpts{
-		Name:          containerName,
+	result, err := d.reconcileReplicas(replicaPlan{
 		Slug:          slug,
+		Service:       "",
 		Image:         image,
-		HostPort:      hostPort,
+		PreviousImage: job.PreviousImage,
 		ContainerPort: job.Port,
-		Env:           env,
-		HealthPath:    job.HealthPath,
-	}); err != nil {
+		HealthPath:    health,
+		Env:           job.Env,
+		Replicas:      replicas,
+		Public:        true,
+		Primary:       true,
+		Domains:       d.fetchCustomDomains(slug),
+		Strategy:      strategy,
+		BatchSize:     job.BatchSize,
+		DeployID:      job.ID,
+	})
+	if err != nil {
 		return err
-	}
-
-	directURL := fmt.Sprintf("http://127.0.0.1:%d%s", hostPort, job.HealthPath)
-	if err := waitHealthy(containerName, 45*time.Second); err != nil {
-		if probeErr := httpProbe(directURL, 20*time.Second); probeErr != nil {
-			return fmt.Errorf("%v; probe: %v", err, probeErr)
-		}
-	} else if err := httpProbe(directURL, 10*time.Second); err != nil {
-		log.Printf("warning: container up but health path slow: %v", err)
-	}
-
-	domains := d.fetchCustomDomains(slug)
-	if err := d.proxy.SetRoute(slug, hostPort, domains); err != nil {
-		return fmt.Errorf("caddy route: %w", err)
 	}
 	publicURL := d.proxy.AppURL(slug)
 
-	proxyHealth := publicURL + job.HealthPath
+	proxyHealth := publicURL + health
 	insecureTLS := d.cfg.TLSMode == TLSModeInternal
 	if err := httpProbe(proxyHealth, 15*time.Second, insecureTLS); err != nil {
 		log.Printf("warning: proxy probe: %v (direct container OK)", err)
 	}
 
+	msg := "Deploy live at " + publicURL
+	if replicas > 1 {
+		msg = fmt.Sprintf("Deploy live at %s (%d replicas, %s)", publicURL, replicas, strategy)
+	}
 	return d.report(job.ID, map[string]any{
-		"status":    "running",
-		"message":   "Deploy live at " + publicURL,
-		"url":       publicURL,
-		"image":     image,
-		"container": containerName,
-		"hostPort":  hostPort,
+		"status":          "running",
+		"message":         msg,
+		"url":             publicURL,
+		"image":           image,
+		"container":       result.Containers[0],
+		"hostPort":        result.Ports[0],
+		"replicas":        replicas,
+		"replicaPorts":    result.Ports,
+		"containers":      result.Containers,
+		"strategy":        strategy,
+		"replicasUpdated": replicas,
+		"replicasTotal":   replicas,
+		"step":            "complete",
 	})
 }
 
@@ -678,7 +777,15 @@ func (d *Daemon) cloneGitSource(job *deployJob, dest string) (string, error) {
 		// For SHA after shallow clone, try unshallow + checkout
 		_, _ = runCmd("git", "-C", dest, "fetch", "--unshallow")
 		if _, err2 := runCmd("git", "-C", dest, "checkout", ref); err2 != nil {
-			return "", fmt.Errorf("git checkout %s: %v (also: %v)", ref, err, err2)
+			if job.Git.Fixture {
+				log.Printf("fixture: checkout %s failed (%v); falling back to HEAD", ref, err2)
+				_ = d.report(job.ID, map[string]any{
+					"status":  "building",
+					"message": fmt.Sprintf("Fixture fallback: ref %s missing, using HEAD", ref),
+				})
+			} else {
+				return "", fmt.Errorf("git checkout %s: %v (also: %v)", ref, err, err2)
+			}
 		}
 	}
 	hasManifest := false

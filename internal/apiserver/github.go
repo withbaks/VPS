@@ -332,7 +332,7 @@ func (s *Server) handleDeployFromRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	d, app, err := s.queueGitDeploy(app, req.Ref, req.Env, req.Port, req.HealthPath)
+	d, app, err := s.queueGitDeploy(app, req.Ref, req.Env, req.Port, req.HealthPath, "")
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -340,7 +340,7 @@ func (s *Server) handleDeployFromRepo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"deploy": d, "app": app})
 }
 
-func (s *Server) queueGitDeploy(app *store.App, ref string, env map[string]string, port int, healthPath string) (*store.Deploy, *store.App, error) {
+func (s *Server) queueGitDeploy(app *store.App, ref string, env map[string]string, port int, healthPath, strategy string) (*store.Deploy, *store.App, error) {
 	if app.GitHubRepo == "" {
 		return nil, nil, fmt.Errorf("app is not linked to a GitHub repo — POST /v1/apps/%s/repo first", app.Slug)
 	}
@@ -375,8 +375,9 @@ func (s *Server) queueGitDeploy(app *store.App, ref string, env map[string]strin
 	if len(app.Services) > 0 {
 		updated.Services = app.Services
 	}
+	updated.Replicas = app.Replicas
 	artifactID := "git:" + app.GitHubRepo + "@" + ref
-	d, err := s.Store.CreateDeploy(updated, ref, artifactID, "deploy")
+	d, err := s.Store.CreateDeployWithStrategy(updated, ref, artifactID, "deploy", strategy)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -392,6 +393,10 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	event := r.Header.Get("X-GitHub-Event")
 	if event == "ping" {
 		writeJSON(w, http.StatusOK, map[string]string{"ok": "pong"})
+		return
+	}
+	if event == "pull_request" {
+		s.handleGitHubPullRequestWebhook(w, r, body)
 		return
 	}
 	if event != "" && event != "push" {
@@ -414,45 +419,245 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	apps, err := s.Store.ListAppsByGitHubRepo(push.Repository.FullName, branch)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	if len(apps) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"matched": 0,
+	policy, _ := s.Store.GetDeployPolicy()
+	isProd := policy.IsProductionBranch(branch)
+
+	// Verify signature against each app's secret (or skip if none configured).
+	// Fixture/dev mode skips HMAC so demos work without crafting signatures.
+	conn, connOK := s.Store.GetGitHubConnection()
+	devMode := connOK && conn != nil && conn.Mode == "dev"
+
+	if isProd {
+		apps, err := s.Store.ListAppsByGitHubRepo(push.Repository.FullName, branch)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		// Also match apps whose linked branch is this production branch even if List filtered oddly.
+		if len(apps) == 0 {
+			all, _ := s.Store.ListAppsByGitHubRepoAnyBranch(push.Repository.FullName)
+			for _, a := range all {
+				if a.GitHubBranch == "" || strings.EqualFold(a.GitHubBranch, branch) || policy.IsProductionBranch(a.GitHubBranch) {
+					apps = append(apps, a)
+				}
+			}
+		}
+		if len(apps) == 0 {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"matched": 0,
+				"repo":    push.Repository.FullName,
+				"branch":  branch,
+				"target":  "production",
+				"note":    "No apps linked to this repo/branch",
+			})
+			return
+		}
+		var deploys []any
+		for i := range apps {
+			app := apps[i]
+			if !devMode {
+				if err := gh.VerifySignature(app.GitHubWebhookSecret, body, r.Header.Get("X-Hub-Signature-256")); err != nil {
+					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+					return
+				}
+			}
+			ref := push.CommitSHA()
+			if ref == "" {
+				ref = branch
+			}
+			d, _, err := s.queueGitDeploy(&app, ref, nil, 0, "", "")
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			deploys = append(deploys, d)
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"matched": len(apps),
+			"deploys": deploys,
 			"repo":    push.Repository.FullName,
 			"branch":  branch,
-			"note":    "No apps linked to this repo/branch",
+			"target":  "production",
 		})
 		return
 	}
 
-	// Verify signature against each app's secret (or skip if none configured).
+	// Non-production branch push → optional preview (off by default).
+	if !policy.PreviewNonProdBranches {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"matched": 0,
+			"repo":    push.Repository.FullName,
+			"branch":  branch,
+			"target":  "ignored",
+			"note":    "Non-production push ignored (enable previewNonProductionBranches or open a PR)",
+		})
+		return
+	}
+
+	parents, err := s.Store.ListAppsByGitHubRepoAnyBranch(push.Repository.FullName)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(parents) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"matched": 0,
+			"repo":    push.Repository.FullName,
+			"branch":  branch,
+			"target":  "preview",
+			"note":    "No production apps linked to this repo",
+		})
+		return
+	}
+
+	ref := push.CommitSHA()
+	if ref == "" {
+		ref = branch
+	}
 	var deploys []any
-	for i := range apps {
-		app := apps[i]
-		if err := gh.VerifySignature(app.GitHubWebhookSecret, body, r.Header.Get("X-Hub-Signature-256")); err != nil {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
-			return
+	var previews []any
+	for i := range parents {
+		parent := parents[i]
+		if !devMode {
+			if err := gh.VerifySignature(parent.GitHubWebhookSecret, body, r.Header.Get("X-Hub-Signature-256")); err != nil {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				return
+			}
 		}
-		ref := push.CommitSHA()
-		if ref == "" {
-			ref = branch
-		}
-		d, _, err := s.queueGitDeploy(&app, ref, nil, 0, "")
+		d, prev, err := s.queuePreviewDeploy(parent.Slug, "branch-"+branch, ref, nil, parent.Port, parent.HealthPath, parent.Services, "", true, parent.GitHubRepo, branch)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
 		deploys = append(deploys, d)
+		previews = append(previews, s.publicApp(prev))
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"matched": len(apps),
-		"deploys": deploys,
-		"repo":    push.Repository.FullName,
-		"branch":  branch,
+		"matched":  len(parents),
+		"deploys":  deploys,
+		"previews": previews,
+		"repo":     push.Repository.FullName,
+		"branch":   branch,
+		"target":   "preview",
+	})
+}
+
+func (s *Server) handleGitHubPullRequestWebhook(w http.ResponseWriter, r *http.Request, body []byte) {
+	pr, err := gh.ParsePullRequestEvent(body)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	policy, _ := s.Store.GetDeployPolicy()
+	if !policy.PreviewPullRequests {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ignored": "previewPullRequests disabled",
+			"action":  pr.Action,
+			"number":  pr.Number,
+		})
+		return
+	}
+
+	parents, err := s.Store.ListAppsByGitHubRepoAnyBranch(pr.Repository.FullName)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(parents) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"matched": 0,
+			"repo":    pr.Repository.FullName,
+			"pr":      pr.Number,
+			"note":    "No production apps linked to this repo",
+		})
+		return
+	}
+
+	key := pr.PreviewKey()
+	if key == "" {
+		writeJSON(w, http.StatusOK, map[string]string{"ignored": "missing PR number"})
+		return
+	}
+
+	// Verify once against the first matching secret (same as push).
+	// Fixture/dev mode skips HMAC for zero-credential demos.
+	conn, connOK := s.Store.GetGitHubConnection()
+	devMode := connOK && conn != nil && conn.Mode == "dev"
+	if !devMode {
+		for i := range parents {
+			if err := gh.VerifySignature(parents[i].GitHubWebhookSecret, body, r.Header.Get("X-Hub-Signature-256")); err != nil {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				return
+			}
+			break
+		}
+	}
+
+	if pr.IsCloseAction() {
+		var destroyed []any
+		for i := range parents {
+			parent := parents[i]
+			prev, ok := s.Store.FindPreview(parent.ID, key)
+			if !ok || prev == nil {
+				slug := store.PreviewSlug(key, parent.Slug)
+				prev, ok = s.Store.GetAppBySlug(slug)
+			}
+			if !ok || prev == nil || prev.Kind != "preview" {
+				continue
+			}
+			d, app, err := s.Store.QueueDestroy(prev.ID)
+			if err != nil {
+				continue
+			}
+			destroyed = append(destroyed, map[string]any{"deploy": d, "preview": s.publicApp(app)})
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"action":    "closed",
+			"pr":        pr.Number,
+			"destroyed": destroyed,
+			"repo":      pr.Repository.FullName,
+		})
+		return
+	}
+
+	if !pr.IsSyncAction() {
+		writeJSON(w, http.StatusOK, map[string]any{"ignored": pr.Action, "pr": pr.Number})
+		return
+	}
+
+	ref := pr.HeadSHA()
+	if ref == "" {
+		ref = pr.PullRequest.Head.Ref
+	}
+	var deploys []any
+	var previews []any
+	for i := range parents {
+		parent := parents[i]
+		d, prev, err := s.queuePreviewDeploy(parent.Slug, key, ref, nil, parent.Port, parent.HealthPath, parent.Services, "", true, parent.GitHubRepo, pr.PullRequest.Head.Ref)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		deploys = append(deploys, d)
+		previews = append(previews, s.publicApp(prev))
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"action":   pr.Action,
+		"pr":       pr.Number,
+		"matched":  len(parents),
+		"deploys":  deploys,
+		"previews": previews,
+		"repo":     pr.Repository.FullName,
+		"target":   "preview",
+		"urls": func() []string {
+			var u []string
+			for _, p := range previews {
+				if a, ok := p.(*store.App); ok {
+					u = append(u, s.AppURL(a.Slug))
+				}
+			}
+			return u
+		}(),
 	})
 }
 

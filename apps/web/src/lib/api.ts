@@ -18,8 +18,11 @@ export type AppService = {
   image?: string;
   previousImage?: string;
   container?: string;
+  containers?: string[];
   url?: string;
   networkAlias?: string;
+  replicas?: number;
+  replicaPorts?: number[];
 };
 
 export type AppRecord = {
@@ -27,6 +30,7 @@ export type AppRecord = {
   name: string;
   slug: string;
   status: string;
+  kind?: string;
   url?: string;
   port?: number;
   hostPort?: number;
@@ -34,13 +38,28 @@ export type AppRecord = {
   image?: string;
   previousImage?: string;
   container?: string;
+  containers?: string[];
+  replicas?: number;
+  replicaPorts?: number[];
   services?: AppService[];
   customDomains?: string[];
   githubRepo?: string;
   githubBranch?: string;
   hasWebhookSecret?: boolean;
+  parentAppId?: string;
+  parentSlug?: string;
+  previewKey?: string;
+  previewRef?: string;
+  expiresAt?: string;
   createdAt?: string;
   updatedAt?: string;
+};
+
+export type DeployPolicy = {
+  productionBranches: string[];
+  previewPullRequests: boolean;
+  previewNonProductionBranches: boolean;
+  previewTTLHours: number;
 };
 
 export type GitHubStatus = {
@@ -78,6 +97,10 @@ export type DeployRecord = {
   message: string;
   url?: string;
   image?: string;
+  strategy?: string;
+  replicasUpdated?: number;
+  replicasTotal?: number;
+  step?: string;
 };
 
 export type AddonRecord = {
@@ -112,6 +135,56 @@ export type AddonCredentials = {
   note?: string;
 };
 
+export type SecretRecord = {
+  appId: string;
+  key: string;
+  valueMask: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type SecretReveal = {
+  appId: string;
+  key: string;
+  value: string;
+  valueMask?: string;
+  note?: string;
+};
+
+export type MetricSample = {
+  appId?: string;
+  appSlug?: string;
+  service?: string;
+  container: string;
+  cpuPercent: number;
+  memUsageBytes: number;
+  memLimitBytes: number;
+  memPercent: number;
+  restartCount: number;
+  collectedAt: string;
+};
+
+export type MetricSeries = {
+  appId: string;
+  appSlug: string;
+  service?: string;
+  container: string;
+  current?: MetricSample;
+  history: MetricSample[];
+  sampleCount: number;
+  oldestAt?: string;
+  newestAt?: string;
+};
+
+export type MetricsStatus = {
+  collecting?: boolean;
+  recentSamples?: number;
+  intervalHint?: string;
+  retention?: string;
+  newestAt?: string;
+  note?: string;
+};
+
 export type PlatformStatus = {
   product: string;
   cli: string;
@@ -127,6 +200,34 @@ export type PlatformStatus = {
   exampleAppURL?: string;
   github?: GitHubStatus;
   addons?: { count?: number; running?: number; byType?: Record<string, number>; note?: string };
+  secrets?: { configured?: boolean; cipher?: string; keySource?: string; note?: string };
+  metrics?: MetricsStatus;
+  previews?: {
+    productionBranches?: string[];
+    previewPullRequests?: boolean;
+    previewNonProdBranches?: boolean;
+    previewTTLHours?: number;
+    activePreviews?: number;
+    note?: string;
+  };
+  scaling?: {
+    singleHost?: boolean;
+    maxReplicas?: number;
+    totalReplicas?: number;
+    scaledApps?: number;
+    multiNode?: boolean;
+    multiNodeNote?: string;
+    note?: string;
+  };
+  rollouts?: {
+    strategies?: string[];
+    defaultWhenN?: string;
+    defaultWhenOne?: string;
+    batchDefault?: number;
+    activeDeploys?: number;
+    activeRolling?: number;
+    note?: string;
+  };
 };
 
 async function getJSON<T>(path: string): Promise<T> {
@@ -214,6 +315,41 @@ export async function rollbackApp(appIdOrSlug: string) {
     throw new Error(message);
   }
   return JSON.parse(body) as { deploy: DeployRecord; app: AppRecord };
+}
+
+export async function scaleApp(
+  appIdOrSlug: string,
+  replicas: number,
+  service?: string,
+) {
+  const res = await fetch(
+    `${API_BASE}/v1/apps/${encodeURIComponent(appIdOrSlug)}/scale`,
+    {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        replicas,
+        ...(service ? { service } : {}),
+      }),
+    },
+  );
+  const body = await res.text();
+  if (!res.ok) {
+    let message = body || `scale failed: ${res.status}`;
+    try {
+      const parsed = JSON.parse(body) as { error?: string };
+      if (parsed.error) message = parsed.error;
+    } catch {
+      /* plain text */
+    }
+    throw new Error(message);
+  }
+  return JSON.parse(body) as {
+    deploy: DeployRecord;
+    app: AppRecord;
+    note?: string;
+  };
 }
 
 export async function attachDomain(appIdOrSlug: string, hostname: string) {
@@ -395,4 +531,107 @@ export async function revealAddonCredentials(idOrSlug: string) {
   return getJSON<AddonCredentials>(
     `/v1/addons/${encodeURIComponent(idOrSlug)}/credentials`,
   );
+}
+
+export async function fetchAppSecrets(appIdOrSlug: string) {
+  return getJSON<{ secrets: SecretRecord[]; note?: string }>(
+    `/v1/apps/${encodeURIComponent(appIdOrSlug)}/secrets`,
+  );
+}
+
+export async function setAppSecret(
+  appIdOrSlug: string,
+  key: string,
+  value: string,
+  restart = true,
+) {
+  return postJSON<{ secret: SecretRecord; note?: string; restart?: DeployRecord }>(
+    `/v1/apps/${encodeURIComponent(appIdOrSlug)}/secrets`,
+    { key, value, restart },
+  );
+}
+
+export async function unsetAppSecret(appIdOrSlug: string, key: string) {
+  const res = await fetch(
+    `${API_BASE}/v1/apps/${encodeURIComponent(appIdOrSlug)}/secrets/${encodeURIComponent(key)}`,
+    { method: "DELETE", cache: "no-store" },
+  );
+  const body = await res.text();
+  if (!res.ok) {
+    let message = body || `unset failed: ${res.status}`;
+    try {
+      const parsed = JSON.parse(body) as { error?: string };
+      if (parsed.error) message = parsed.error;
+    } catch {
+      /* plain */
+    }
+    throw new Error(message);
+  }
+  return JSON.parse(body) as { unset: boolean; key: string; restart?: DeployRecord };
+}
+
+export async function revealAppSecret(appIdOrSlug: string, key: string) {
+  return getJSON<SecretReveal>(
+    `/v1/apps/${encodeURIComponent(appIdOrSlug)}/secrets/${encodeURIComponent(key)}`,
+  );
+}
+
+export async function fetchAppMetrics(appIdOrSlug: string, limit = 60) {
+  return getJSON<{
+    app: string;
+    series: MetricSeries[];
+    metrics?: MetricsStatus;
+    note?: string;
+  }>(`/v1/apps/${encodeURIComponent(appIdOrSlug)}/metrics?limit=${limit}`);
+}
+
+export async function fetchPreviews() {
+  return getJSON<{
+    previews: AppRecord[];
+    policy?: DeployPolicy;
+    hint?: string;
+  }>("/v1/previews");
+}
+
+export async function fetchPolicy() {
+  return getJSON<{
+    policy: DeployPolicy;
+    defaults?: DeployPolicy;
+    note?: string;
+  }>("/v1/policy");
+}
+
+export async function destroyPreview(idOrSlug: string) {
+  const res = await fetch(
+    `${API_BASE}/v1/previews/${encodeURIComponent(idOrSlug)}`,
+    { method: "DELETE", cache: "no-store" },
+  );
+  const body = await res.text();
+  if (!res.ok) {
+    let message = body || `destroy failed: ${res.status}`;
+    try {
+      const parsed = JSON.parse(body) as { error?: string };
+      if (parsed.error) message = parsed.error;
+    } catch {
+      /* plain */
+    }
+    throw new Error(message);
+  }
+  return JSON.parse(body) as {
+    deploy: DeployRecord;
+    preview: AppRecord;
+    message?: string;
+  };
+}
+
+export function formatBytes(n: number | undefined) {
+  if (!n || n <= 0) return "0B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(i === 0 ? 0 : 1)}${units[i]}`;
 }

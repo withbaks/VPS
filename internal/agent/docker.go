@@ -88,6 +88,9 @@ func dockerRun(opts runOpts) error {
 	if opts.Service != "" {
 		args = append(args, "--label", "baks.service="+opts.Service)
 	}
+	if opts.Replica > 0 {
+		args = append(args, "--label", fmt.Sprintf("baks.replica=%d", opts.Replica))
+	}
 	for _, alias := range opts.NetworkAlias {
 		alias = strings.TrimSpace(alias)
 		if alias == "" {
@@ -114,6 +117,7 @@ type runOpts struct {
 	HealthPath    string
 	NetworkAlias  []string
 	Service       string
+	Replica       int
 }
 
 func waitHealthy(container string, timeout time.Duration) error {

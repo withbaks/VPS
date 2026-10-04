@@ -1,24 +1,25 @@
 # Cloud with Baks
 
-Self-hosted personal PaaS for your VPS. Ship side projects with `baks deploy` from a **local directory**, a **`baks.toml` multi-service app**, or a **linked GitHub repo**, get reachable **HTTPS** URL(s), attach **managed Postgres / Redis** sidecars, keep metadata in Postgres, roll back, and tail per-service logs.
+Self-hosted personal PaaS for your VPS. Ship side projects with `baks deploy` from a **local directory**, a **`baks.toml` multi-service app**, or a **linked GitHub repo**, get reachable **HTTPS** URL(s), **scale to N replicas** on one host, ship **rolling deploys** (health-gated, one replica at a time), open **ephemeral preview deploys** for PRs (`pr-12-myapp`), attach **managed Postgres / Redis** sidecars, store **encrypted secrets**, see **basic CPU / memory / restart metrics**, keep metadata in Postgres, roll back, and tail per-service logs.
 
 **Brand:** Cloud with Baks (`cloudwithbaks`)  
 **CLI:** `baks`
 
-This slice adds **multi-service apps** (frontend + API as one app group, private DNS on `baks-net`, public services via Caddy) on top of managed addons + GitHub + TLS + rollback.
+This slice adds **richer rollouts** (`--strategy rolling|recreate`, progress `updated/total`, health-gated abort) on top of single-host horizontal scaling, preview deploys, metrics, encrypted secrets, multi-service apps, managed addons, GitHub, TLS, and rollback.
 
 ## Layout
 
 ```
 apps/web           Next.js dashboard
 cmd/api            Go control-plane HTTP API
-cmd/baks           Go CLI (`baks deploy|addon|github|rollback|logs|domain|status`)
-cmd/agent          Go VPS agent (multi-service build/run + Docker + Caddy + addons)
-internal/store     Postgres desired-state store (apps, services, deploys, addons)
+cmd/baks           Go CLI (`baks deploy|scale|preview|policy|addon|secret|metrics|github|…`)
+cmd/agent          Go VPS agent (build/run/scale/destroy + Docker + Caddy + addons + metrics)
+internal/store     Postgres desired-state store (apps, previews, policy, deploys, …)
+internal/secretdata AES-256-GCM box + BAKS_SECRETS_KEY loading
 internal/manifest  baks.toml / baks.yaml parser
 internal/apiserver HTTP handlers
 internal/github    OAuth / PAT / webhook / fixture helpers
-internal/agent     Build / run / rollback / proxy / addon reconciliation
+internal/agent     Build / run / rollback / destroy / proxy / addon reconciliation
 examples/hello     Sample single-service app (also fixture repo)
 examples/data-demo Sample app that probes DATABASE_URL + REDIS_URL
 examples/shop      Multi-service FE+API demo (baks.toml)
@@ -102,6 +103,175 @@ baks logs --name shop --service api
 The agent builds each service context, runs containers on `baks-net` with network aliases (`api`, `api.shop`), injects sibling `API_URL` / `WEB_URL` env vars, and exposes public services through Caddy. Single-service deploys (root `Dockerfile`, no manifest) keep working unchanged.
 
 Dashboard: each app lists its services (public URL or private DNS) and a **Log service** selector.
+
+## Horizontal scale (single host)
+
+Scale a running app to **N container replicas** on the same VPS. The agent starts `baks-<slug>-r1` … `baks-<slug>-rN`, publishes a host port per replica, and rewrites Caddy so `reverse_proxy` load-balances with `lb_policy round_robin`. Scale-down updates the edge first (drain), then `docker stop` + remove extras.
+
+```bash
+baks deploy --name hello --dir examples/hello --env GREETING='Hello from Cloud with Baks'
+baks scale hello --replicas 3
+# prove LB — /whoami returns BAKS_REPLICA + hostname
+for i in 1 2 3 4 5 6; do curl -4ks https://hello.localhost:43180/whoami; echo; done
+baks status   # apps show ×N and upstream ports
+baks metrics --app hello   # one series per replica container
+baks scale hello --replicas 1   # clean scale-down
+```
+
+Multi-service apps: target one process with `--service` (defaults to primary/public):
+
+```bash
+baks scale shop --replicas 2 --service api
+```
+
+API:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/v1/apps/{id}/scale` | `{ "replicas": N, "service?: "api" }` — queue scale job |
+
+Dashboard: **Horizontal scale** section (replica input + Scale). Status payload includes `scaling` (`singleHost`, `totalReplicas`, `maxReplicas`).
+
+**Limits:** 1–16 replicas per app/service on one host. Private Docker DNS aliases for multi-service still point at replica 1 (Caddy LB is for public HTTPS).
+
+### Path to a second node (not implemented)
+
+Today the control plane talks to **one** agent. A later multi-node slice would: register multiple agents, place replica subsets per node, and point Caddy (or an L4 LB) at cross-host upstreams. No Kubernetes required for that path — same Docker + agent model, with placement in desired state.
+
+## Rolling deploys
+
+When an app has **more than one replica**, `baks deploy` defaults to strategy **`rolling`**: for each replica the agent drains that upstream from Caddy, replaces the container with the new image, waits for health, then promotes it back into the load balancer. Progress is reported as `replicasUpdated` / `replicasTotal` plus a `step` string (CLI poll + dashboard progress bar).
+
+```bash
+baks scale hello --replicas 3
+baks deploy --name hello --dir examples/hello \
+  --env GREETING='Rolling hello' --strategy rolling
+# CLI prints: [starting|rolling 1/3] Rolling 1/3 — healthy r1 …
+baks rollback --name hello   # still works with N replicas (rolling by default)
+# Force all-at-once replace (legacy behavior):
+baks deploy --name hello --dir examples/hello --strategy recreate
+```
+
+| Strategy | When | Behavior |
+|---|---|---|
+| `rolling` | Default if replicas &gt; 1 | Drain → replace → health-gate → promote (batch size 1) |
+| `recreate` | Default if replicas = 1; also scale jobs | Replace replicas, then update the edge |
+
+If a health check fails mid-rollout, the agent **aborts**: stops promoting further replicas, restores the previous image on replicas already updated, republishes healthy upstreams, and marks the deploy `failed`. Instant `baks rollback` still swaps to `previousImage` across all replicas.
+
+Status payload includes `rollouts` (`strategies`, `defaultWhenN`, `activeRolling`). Deploy records expose `strategy`, `replicasUpdated`, `replicasTotal`, `step`.
+
+## Preview deploys + CI/CD policy
+
+Ephemeral apps get their own slug and HTTPS URL (for example `https://pr-12-hello.localhost:43180`) so a PR or `baks deploy --preview` never replaces production.
+
+**Defaults**
+
+| Trigger | Target |
+|---|---|
+| Push / deploy to `main` or `master` | Production app |
+| GitHub `pull_request` opened / synchronized / reopened | Preview `pr-<n>-<app>` |
+| `baks deploy --preview --pr <n>` | Preview (local `--dir` or `--repo`) |
+| PR closed / `baks preview destroy` / TTL expiry | Tear down containers + Caddy route |
+
+```bash
+# Production (unchanged)
+baks deploy --name hello --dir examples/hello --env GREETING='Production hello'
+
+# Preview — separate URL, production stays up
+baks deploy --preview --pr 12 --name hello --dir examples/hello \
+  --env GREETING='Preview PR #12'
+curl -k https://hello.localhost:43180/
+curl -k https://pr-12-hello.localhost:43180/
+
+baks preview list
+baks policy show
+baks preview destroy pr-12-hello
+```
+
+Fixture / dev GitHub mode works without real credentials:
+
+```bash
+baks github connect --dev
+baks deploy --name hello --repo dev/hello
+# Simulate a PR open webhook (no signature required when secret empty / fixture):
+BODY='{"action":"opened","number":12,"pull_request":{"number":12,"head":{"ref":"feat","sha":"abc"},"base":{"ref":"main"}},"repository":{"full_name":"dev/hello"}}'
+curl -s -X POST http://127.0.0.1:43122/v1/webhooks/github \
+  -H 'X-GitHub-Event: pull_request' -H 'Content-Type: application/json' -d "$BODY"
+```
+
+Policy API / CLI:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` / `PUT` | `/v1/policy` | Read / update deploy policy |
+| `GET` | `/v1/previews` | List active preview apps |
+| `POST` | `/v1/previews` | Create preview deploy |
+| `DELETE` | `/v1/previews/{id}` | Queue teardown |
+
+`baks policy set --prod main,master --preview-pr true --ttl 72`
+
+Dashboard: **Preview deploys** section lists live previews with Open / Tear down.
+
+## Basic metrics
+
+The VPS agent samples Docker stats every **5s** for containers labeled `baks.managed=true` (CPU %, memory usage/limit, restart count) and posts them to the control plane. Postgres keeps about **15 minutes** of history. Not a Prometheus/Grafana stack — clear numbers + light history.
+
+```bash
+baks deploy --name hello --dir examples/hello
+# wait a few seconds for samples
+baks metrics --app hello
+baks status   # shows metrics: collecting
+curl -s http://127.0.0.1:43122/v1/apps/hello/metrics | jq '.series[0].current'
+```
+
+API:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/v1/agent/metrics` | Agent ingest |
+| `GET` | `/v1/apps/{id}/metrics?limit=60` | Current + recent history for one app |
+| `GET` | `/v1/metrics` | Summary across apps |
+
+Dashboard: **Basic metrics** section on the selected app (CPU / memory sparklines + restart count). Multi-service apps show one series per service container.
+
+## Encrypted secrets
+
+App secrets are stored **encrypted at rest** in Postgres (`app_secrets.ciphertext`) with **AES-256-GCM**. Plain deploy `--env` stays separate; secrets win over plain env on the same key, then addon `DATABASE_URL` / `REDIS_URL` still win so managed addons are not broken.
+
+```bash
+baks secret set --app hello GREETING='From encrypted secret'
+baks secret list --app hello          # values masked
+baks secret reveal --app hello GREETING   # audited
+# restart is queued by default when the app already has an image
+curl -k https://hello.localhost:43180/
+# prove ciphertext (not plaintext) in DB:
+psql "$BAKS_DATABASE_URL" -c "SELECT key, left(ciphertext,40) FROM app_secrets;"
+baks secret unset --app hello GREETING
+```
+
+Dashboard: **Encrypted secrets** section on the selected app (set / reveal / unset).
+
+### Key management (`BAKS_SECRETS_KEY`)
+
+| Source | Behavior |
+|---|---|
+| `BAKS_SECRETS_KEY` env | Preferred. 32 raw bytes, 64-char hex, or standard/base64 of 32 bytes. |
+| `$BAKS_DATA_DIR/secrets.key` | Used when the env var is unset (default data dir `/tmp/baks-api`). |
+| Auto-generated | If neither exists, API writes a random base64 key to `secrets.key` (mode `0600`) and logs a warning. Fine for local/dev; **set a stable key before production**. |
+
+Generate a key:
+
+```bash
+# base64 (recommended)
+export BAKS_SECRETS_KEY="$(openssl rand -base64 32)"
+# or hex
+export BAKS_SECRETS_KEY="$(openssl rand -hex 32)"
+```
+
+Losing the key makes existing ciphertext unreadable. Back up `BAKS_SECRETS_KEY` (or `secrets.key`) with the same care as the Postgres volume. Multi-node key distribution / external KMS are out of scope for this slice.
+
+Merge order into containers at deploy/restart: **plain env → secrets → addon URLs** → agent defaults (`PORT`) → multi-service sibling `*_URL`.
 
 ## Managed Postgres + Redis addons
 
@@ -260,6 +430,27 @@ go run ./cmd/baks deploy \
 go run ./cmd/baks deploy --name hello --dir examples/hello
 ```
 
+### 8. Encrypted secret → deploy proof
+
+```bash
+export BAKS_SECRETS_KEY="$(openssl rand -base64 32)"   # optional; else auto key file
+go run ./cmd/baks deploy --name hello --dir examples/hello
+go run ./cmd/baks secret set --app hello GREETING='Secret from BAKS'
+# app restarts; page shows the secret greeting
+curl -k https://hello.localhost:43180/
+psql 'postgres://baks:baks@127.0.0.1:43132/baks?sslmode=disable' \
+  -c "SELECT key, ciphertext FROM app_secrets WHERE key='GREETING';"
+```
+
+### 9. Basic metrics
+
+```bash
+go run ./cmd/baks deploy --name hello --dir examples/hello
+sleep 12   # agent samples every 5s
+go run ./cmd/baks metrics --app hello
+curl -s http://127.0.0.1:43122/v1/apps/hello/metrics | jq .
+```
+
 Status / custom domain / rollback / logs:
 
 ```bash
@@ -292,8 +483,11 @@ go run ./cmd/baks logs --name hello --tail 50
 | Base domain / custom domain stub | Real |
 | Redeploy + rollback | Real (previous image retained) |
 | Log tail / stream | Real (agent HTTP → API → CLI/dashboard) |
+| Basic metrics (CPU / mem / restarts) | Real (Docker stats → agent → Postgres → API / CLI / dashboard) |
+| Encrypted secrets | Real (AES-256-GCM at rest; inject on deploy/restart) |
 | Multi-node | **Out of scope** |
-| Full secrets manager productization | **Out of scope** (basic masked env + on-demand reveal) |
+| Prometheus / Grafana / alerting product | **Out of scope** |
+| External KMS / multi-node key distribution | **Out of scope** (single-host AES key via env/file) |
 
 ## Makefile helpers
 

@@ -16,24 +16,76 @@ import {
   fetchAddons,
   fetchAppAddons,
   fetchAppLogs,
+  fetchAppMetrics,
+  fetchAppSecrets,
   fetchApps,
   fetchDeploys,
   fetchGitHubRepos,
   fetchGitHubStatus,
+  fetchPreviews,
   fetchStatus,
+  formatBytes,
   getApiBase,
   githubOAuthStartURL,
   linkAppRepo,
+  destroyPreview,
   revealAddonCredentials,
+  revealAppSecret,
   rollbackApp,
+  scaleApp,
+  setAppSecret,
+  unsetAppSecret,
   type AddonCredentials,
   type AddonRecord,
   type AppRecord,
+  type DeployPolicy,
   type DeployRecord,
   type GitHubRepo,
   type GitHubStatus,
+  type MetricSeries,
   type PlatformStatus,
+  type SecretRecord,
 } from "@/lib/api";
+
+function Sparkline({
+  values,
+  stroke = "var(--harbor)",
+}: {
+  values: number[];
+  stroke?: string;
+}) {
+  if (values.length < 2) {
+    return (
+      <div className="flex h-10 items-center font-mono text-[11px] text-muted-foreground">
+        collecting…
+      </div>
+    );
+  }
+  const max = Math.max(...values, 0.01);
+  const min = Math.min(...values, 0);
+  const span = Math.max(max - min, 0.01);
+  const w = 160;
+  const h = 40;
+  const pts = values
+    .map((v, i) => {
+      const x = (i / (values.length - 1)) * w;
+      const y = h - ((v - min) / span) * (h - 4) - 2;
+      return `${x},${y}`;
+    })
+    .join(" ");
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="h-10 w-40 overflow-visible" aria-hidden>
+      <polyline
+        fill="none"
+        stroke={stroke}
+        strokeWidth="2"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        points={pts}
+      />
+    </svg>
+  );
+}
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -70,6 +122,21 @@ export function Dashboard() {
   const [attachAddonSlug, setAttachAddonSlug] = useState("");
   const [revealed, setRevealed] = useState<Record<string, AddonCredentials>>({});
   const [logService, setLogService] = useState<string>("");
+  const [secrets, setSecrets] = useState<SecretRecord[]>([]);
+  const [secretBusy, setSecretBusy] = useState(false);
+  const [secretKey, setSecretKey] = useState("GREETING");
+  const [secretValue, setSecretValue] = useState("");
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>(
+    {},
+  );
+  const [metricsSeries, setMetricsSeries] = useState<MetricSeries[]>([]);
+  const [metricsError, setMetricsError] = useState("");
+  const [previews, setPreviews] = useState<AppRecord[]>([]);
+  const [policy, setPolicy] = useState<DeployPolicy | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [scaleBusy, setScaleBusy] = useState(false);
+  const [scaleInput, setScaleInput] = useState("1");
+  const [scaleService, setScaleService] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -80,13 +147,17 @@ export function Dashboard() {
         setError("");
       }
       try {
-        const [appsRes, deploysRes, statusRes, ghRes, addonsRes] =
+        const [appsRes, deploysRes, statusRes, ghRes, addonsRes, previewRes] =
           await Promise.all([
             fetchApps(),
             fetchDeploys(),
             fetchStatus(),
             fetchGitHubStatus().catch(() => null),
             fetchAddons().catch(() => ({ addons: [] as AddonRecord[] })),
+            fetchPreviews().catch(() => ({
+              previews: [] as AppRecord[],
+              policy: undefined,
+            })),
           ]);
         if (cancelled) return;
         setApps(appsRes.apps);
@@ -94,6 +165,8 @@ export function Dashboard() {
         setHint(deploysRes.hint ?? "");
         setStatus(statusRes);
         setAddons(addonsRes.addons);
+        setPreviews(previewRes.previews ?? []);
+        if (previewRes.policy) setPolicy(previewRes.policy);
         if (ghRes) setGithub(ghRes);
         else if (statusRes.github) setGithub(statusRes.github);
         setState("ready");
@@ -142,6 +215,10 @@ export function Dashboard() {
       setLogsHint("");
       setLogsError("");
       setAppAddons([]);
+      setSecrets([]);
+      setRevealedSecrets({});
+      setMetricsSeries([]);
+      setMetricsError("");
       return;
     }
     let cancelled = false;
@@ -171,11 +248,41 @@ export function Dashboard() {
       }
     }
 
+    async function loadSecrets() {
+      try {
+        const res = await fetchAppSecrets(selectedSlug);
+        if (!cancelled) setSecrets(res.secrets);
+      } catch {
+        if (!cancelled) setSecrets([]);
+      }
+    }
+
+    async function loadMetrics() {
+      try {
+        const res = await fetchAppMetrics(selectedSlug, 60);
+        if (!cancelled) {
+          setMetricsSeries(res.series);
+          setMetricsError("");
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setMetricsSeries([]);
+          setMetricsError(
+            err instanceof Error ? err.message : "Could not load metrics",
+          );
+        }
+      }
+    }
+
     void loadLogs(true);
     void loadAppAddons();
+    void loadSecrets();
+    void loadMetrics();
     const id = window.setInterval(() => {
       void loadLogs(false);
       void loadAppAddons();
+      void loadSecrets();
+      void loadMetrics();
     }, 4000);
     return () => {
       cancelled = true;
@@ -189,6 +296,21 @@ export function Dashboard() {
     !!selectedApp?.previousImage ||
     !!selectedApp?.services?.some((s) => s.previousImage);
 
+  useEffect(() => {
+    if (!selectedApp) return;
+    const n = selectedApp.replicas && selectedApp.replicas > 0 ? selectedApp.replicas : 1;
+    setScaleInput(String(n));
+    if (selectedApp.services && selectedApp.services.length > 0) {
+      const primary =
+        selectedApp.services.find((s) => s.primary) ||
+        selectedApp.services.find((s) => s.public) ||
+        selectedApp.services[0];
+      setScaleService(primary?.name || "");
+    } else {
+      setScaleService("");
+    }
+  }, [selectedApp?.slug, selectedApp?.replicas]);
+
   async function onRollback() {
     if (!selectedApp) return;
     setRollbackBusy(true);
@@ -200,6 +322,33 @@ export function Dashboard() {
       setActionMsg(err instanceof Error ? err.message : "Rollback failed");
     } finally {
       setRollbackBusy(false);
+    }
+  }
+
+  async function onScale() {
+    if (!selectedApp) return;
+    const n = Number.parseInt(scaleInput, 10);
+    if (!Number.isFinite(n) || n < 1) {
+      setActionMsg("Replicas must be an integer >= 1");
+      return;
+    }
+    setScaleBusy(true);
+    setActionMsg("");
+    try {
+      const res = await scaleApp(
+        selectedApp.slug,
+        n,
+        scaleService.trim() || undefined,
+      );
+      setActionMsg(
+        `Scale queued: ${res.deploy.id} → ${n} replica(s)${res.note ? ` — ${res.note}` : ""}`,
+      );
+      const appsRes = await fetchApps();
+      setApps(appsRes.apps);
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : "Scale failed");
+    } finally {
+      setScaleBusy(false);
     }
   }
 
@@ -302,6 +451,22 @@ export function Dashboard() {
     }
   }
 
+  async function onDestroyPreview(slug: string) {
+    setPreviewBusy(true);
+    setActionMsg("");
+    try {
+      const res = await destroyPreview(slug);
+      setActionMsg(res.message || `Teardown queued for ${slug}`);
+      const previewRes = await fetchPreviews();
+      setPreviews(previewRes.previews ?? []);
+      if (previewRes.policy) setPolicy(previewRes.policy);
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : "Teardown failed");
+    } finally {
+      setPreviewBusy(false);
+    }
+  }
+
   async function onCreateAddon(type: "postgres" | "redis") {
     setAddonBusy(true);
     setActionMsg("");
@@ -386,6 +551,69 @@ export function Dashboard() {
     }
   }
 
+  async function onSetSecret() {
+    if (!selectedApp || !secretKey.trim() || !secretValue) return;
+    setSecretBusy(true);
+    setActionMsg("");
+    try {
+      const res = await setAppSecret(
+        selectedApp.slug,
+        secretKey.trim(),
+        secretValue,
+        true,
+      );
+      setActionMsg(res.note || `Secret ${res.secret.key} encrypted`);
+      setSecretValue("");
+      setRevealedSecrets((prev) => {
+        const next = { ...prev };
+        delete next[res.secret.key];
+        return next;
+      });
+      const list = await fetchAppSecrets(selectedApp.slug);
+      setSecrets(list.secrets);
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : "Set secret failed");
+    } finally {
+      setSecretBusy(false);
+    }
+  }
+
+  async function onRevealSecret(key: string) {
+    if (!selectedApp) return;
+    setSecretBusy(true);
+    setActionMsg("");
+    try {
+      const res = await revealAppSecret(selectedApp.slug, key);
+      setRevealedSecrets((prev) => ({ ...prev, [key]: res.value }));
+      setActionMsg(`Revealed ${key} (audited)`);
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : "Reveal secret failed");
+    } finally {
+      setSecretBusy(false);
+    }
+  }
+
+  async function onUnsetSecret(key: string) {
+    if (!selectedApp) return;
+    setSecretBusy(true);
+    setActionMsg("");
+    try {
+      await unsetAppSecret(selectedApp.slug, key);
+      setActionMsg(`Unset ${key}`);
+      setRevealedSecrets((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      const list = await fetchAppSecrets(selectedApp.slug);
+      setSecrets(list.secrets);
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : "Unset secret failed");
+    } finally {
+      setSecretBusy(false);
+    }
+  }
+
   return (
     <div className="harbor-shell relative min-h-screen overflow-hidden">
       <div className="harbor-grid pointer-events-none absolute inset-0" />
@@ -408,7 +636,7 @@ export function Dashboard() {
           </span>
         </div>
         <Badge variant="secondary" className="rounded-md font-mono text-[11px]">
-          addons · github · https
+          previews · metrics · https
         </Badge>
       </header>
 
@@ -420,11 +648,15 @@ export function Dashboard() {
             Your cloud bill, gone quiet.
           </h1>
           <p className="mt-4 max-w-xl text-base leading-relaxed text-muted-foreground sm:text-lg">
-            Connect GitHub (or a local fixture), link a repo, and ship with{" "}
+            Connect GitHub (or a local fixture), ship with{" "}
             <code className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[0.9em] text-harbor">
               baks deploy
             </code>
-            — HTTPS on your base domain, Postgres metadata, rollback and logs.
+            , and open PR previews at{" "}
+            <code className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[0.9em] text-harbor">
+              pr-N-app
+            </code>{" "}
+            without touching production.
           </p>
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <Button
@@ -641,6 +873,7 @@ export function Dashboard() {
                           <p className="font-medium text-ink">{app.name}</p>
                           <p className="font-mono text-xs text-muted-foreground">
                             {app.slug}
+                            {` · ×${app.replicas && app.replicas > 0 ? app.replicas : 1}`}
                             {app.services && app.services.length > 0
                               ? ` · ${app.services.length} services`
                               : app.image
@@ -752,11 +985,49 @@ export function Dashboard() {
                         <span className="font-mono text-xs text-muted-foreground">
                           {deploy.kind === "rollback" ? "rollback · " : ""}
                           {deploy.appName || deploy.id}
+                          {deploy.strategy ? ` · ${deploy.strategy}` : ""}
                         </span>
                         <Badge className="rounded-md capitalize">
                           {deploy.status}
                         </Badge>
                       </div>
+                      {deploy.replicasTotal && deploy.replicasTotal > 0 ? (
+                        <div className="mt-2">
+                          <div className="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
+                            <span>
+                              Rollout {deploy.replicasUpdated ?? 0}/
+                              {deploy.replicasTotal}
+                              {deploy.step ? ` — ${deploy.step}` : ""}
+                            </span>
+                            <span>
+                              {Math.min(
+                                100,
+                                Math.round(
+                                  ((deploy.replicasUpdated ?? 0) /
+                                    deploy.replicasTotal) *
+                                    100,
+                                ),
+                              )}
+                              %
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-border/70">
+                            <div
+                              className="h-full rounded-full bg-harbor transition-all duration-500"
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  Math.round(
+                                    ((deploy.replicasUpdated ?? 0) /
+                                      deploy.replicasTotal) *
+                                      100,
+                                  ),
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
                       <p className="mt-2 text-sm text-muted-foreground">
                         {deploy.message}
                       </p>
@@ -811,11 +1082,51 @@ export function Dashboard() {
                     </dd>
                   </div>
                   <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">Previews</dt>
+                    <dd className="font-mono text-harbor">
+                      {status.previews?.activePreviews ?? previews.length} active
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">Policy</dt>
+                    <dd className="font-mono text-[11px] text-harbor">
+                      {(policy?.productionBranches ??
+                        status.previews?.productionBranches ??
+                        ["main"]
+                      ).join(",")}
+                      →prod
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
                     <dt className="text-muted-foreground">Addons</dt>
                     <dd className="font-mono text-harbor">
                       {status.addons
                         ? `${status.addons.running ?? 0}/${status.addons.count ?? 0} running`
                         : `${addons.filter((a) => a.status === "running").length}/${addons.length}`}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">Metrics</dt>
+                    <dd className="font-mono text-harbor">
+                      {status.metrics?.collecting
+                        ? `collecting · ${status.metrics.recentSamples ?? 0}`
+                        : "waiting"}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">Scaling</dt>
+                    <dd className="font-mono text-harbor">
+                      {status.scaling
+                        ? `${status.scaling.totalReplicas ?? 0} replicas · max ${status.scaling.maxReplicas ?? 16}`
+                        : "single-host"}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">Rollouts</dt>
+                    <dd className="font-mono text-harbor">
+                      {status.rollouts
+                        ? `${status.rollouts.defaultWhenN ?? "rolling"} when N>1`
+                        : "rolling"}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-3">
@@ -852,6 +1163,383 @@ export function Dashboard() {
               )}
             </div>
           </div>
+        </section>
+
+        <section className="animate-rise-delay rounded-xl border border-border/80 bg-card/80 p-6 backdrop-blur-sm">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <h2 className="font-display text-2xl text-ink">Preview deploys</h2>
+              <p className="mt-1 max-w-xl text-sm text-muted-foreground">
+                Ephemeral URLs for PRs and{" "}
+                <code className="font-mono text-[0.9em]">baks deploy --preview</code>.
+                Defaults:{" "}
+                <span className="font-mono text-[0.9em]">
+                  {(policy?.productionBranches ?? ["main", "master"]).join(",")}
+                </span>{" "}
+                → production, PRs →{" "}
+                <span className="font-mono text-[0.9em]">pr-N-app</span>. TTL{" "}
+                {policy?.previewTTLHours ?? status?.previews?.previewTTLHours ?? 72}h.
+              </p>
+            </div>
+            <Badge variant="outline" className="w-fit rounded-md font-mono text-[11px]">
+              {previews.length} active
+            </Badge>
+          </div>
+
+          {previews.length === 0 ? (
+            <p className="mt-4 text-sm text-muted-foreground">
+              No previews yet. Try{" "}
+              <code className="font-mono text-[0.9em]">
+                baks deploy --preview --pr 12 --name hello --dir examples/hello
+              </code>{" "}
+              or open a PR against a linked repo.
+            </p>
+          ) : (
+            <ul className="mt-4 divide-y divide-border/70">
+              {previews.map((p) => (
+                <li
+                  key={p.id}
+                  className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-sm text-ink">{p.slug}</span>
+                      <Badge
+                        variant="secondary"
+                        className="rounded-md font-mono text-[10px]"
+                      >
+                        {p.status}
+                      </Badge>
+                      {p.previewKey ? (
+                        <Badge
+                          variant="outline"
+                          className="rounded-md font-mono text-[10px]"
+                        >
+                          {p.previewKey}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <p className="mt-1 truncate font-mono text-xs text-signal">
+                      {p.url || "…"}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      parent {p.parentSlug || "—"}
+                      {p.previewRef ? ` · ref ${p.previewRef.slice(0, 12)}` : ""}
+                      {p.expiresAt
+                        ? ` · expires ${new Date(p.expiresAt).toLocaleString()}`
+                        : ""}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {p.url ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="rounded-md font-mono text-xs"
+                        onClick={() => window.open(p.url, "_blank", "noopener")}
+                      >
+                        Open
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="rounded-md text-xs text-signal"
+                      disabled={previewBusy || p.status === "destroying"}
+                      onClick={() => void onDestroyPreview(p.slug)}
+                    >
+                      {p.status === "destroying" ? "Tearing down…" : "Tear down"}
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="animate-rise-delay rounded-xl border border-border/80 bg-card/80 p-6 backdrop-blur-sm">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="font-display text-2xl text-ink">Horizontal scale</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Run N container replicas on this host. Caddy round-robins public
+                traffic across upstream ports. Redeploys with N&gt;1 use{" "}
+                <span className="font-mono text-ink">rolling</span> by default
+                (drain → replace → health-gate → promote). Scale-down drains the
+                edge first, then stops extras.
+                {status?.scaling?.multiNodeNote
+                  ? ` ${status.scaling.multiNodeNote}`
+                  : " Multi-node is not wired yet."}
+              </p>
+            </div>
+            {selectedApp ? (
+              <Badge variant="outline" className="rounded-md font-mono text-[11px]">
+                {selectedApp.slug} · ×
+                {selectedApp.replicas && selectedApp.replicas > 0
+                  ? selectedApp.replicas
+                  : 1}
+              </Badge>
+            ) : null}
+          </div>
+
+          <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <input
+              type="number"
+              min={1}
+              max={status?.scaling?.maxReplicas ?? 16}
+              value={scaleInput}
+              onChange={(e) => setScaleInput(e.target.value)}
+              className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-ink outline-none ring-harbor/30 focus:ring-2 sm:w-28"
+              aria-label="Replica count"
+            />
+            {selectedApp?.services && selectedApp.services.length > 0 ? (
+              <select
+                value={scaleService}
+                onChange={(e) => setScaleService(e.target.value)}
+                className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-ink outline-none ring-harbor/30 focus:ring-2 sm:w-40"
+              >
+                {selectedApp.services.map((svc) => (
+                  <option key={svc.name} value={svc.name}>
+                    {svc.name}
+                    {svc.primary ? " ★" : ""}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            <Button
+              className="rounded-md bg-signal text-primary-foreground hover:bg-signal/90"
+              disabled={!selectedApp || scaleBusy || !agentConnected}
+              onClick={() => void onScale()}
+            >
+              {scaleBusy ? "Scaling…" : "Scale"}
+            </Button>
+          </div>
+
+          {!selectedApp ? (
+            <p className="mt-4 font-mono text-[11px] text-muted-foreground">
+              Select an app above to scale replicas.
+            </p>
+          ) : (
+            <div className="mt-4 space-y-2 font-mono text-[11px] text-muted-foreground">
+              <p>
+                Current: ×
+                {selectedApp.replicas && selectedApp.replicas > 0
+                  ? selectedApp.replicas
+                  : 1}
+                {selectedApp.replicaPorts && selectedApp.replicaPorts.length > 0
+                  ? ` · upstreams ${selectedApp.replicaPorts.join(", ")}`
+                  : selectedApp.hostPort
+                    ? ` · port ${selectedApp.hostPort}`
+                    : ""}
+              </p>
+              <p>
+                CLI:{" "}
+                <code className="text-ink">
+                  baks scale {selectedApp.slug} --replicas {scaleInput || "N"}
+                  {scaleService ? ` --service ${scaleService}` : ""}
+                </code>
+              </p>
+            </div>
+          )}
+        </section>
+
+        <section className="animate-rise-delay rounded-xl border border-border/80 bg-card/80 p-6 backdrop-blur-sm">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="font-display text-2xl text-ink">Basic metrics</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                CPU, memory, and restart counts from Docker stats on the VPS
+                agent
+                {status?.metrics?.intervalHint
+                  ? ` · every ${status.metrics.intervalHint}`
+                  : " · every 5s"}
+                {status?.metrics?.retention
+                  ? ` · keep ${status.metrics.retention}`
+                  : ""}
+                .
+              </p>
+            </div>
+            {selectedApp ? (
+              <Badge variant="outline" className="rounded-md font-mono text-[11px]">
+                {selectedApp.slug}
+              </Badge>
+            ) : null}
+          </div>
+
+          {!selectedApp ? (
+            <p className="mt-4 font-mono text-[11px] text-muted-foreground">
+              Select an app above to view metrics.
+            </p>
+          ) : metricsError ? (
+            <p className="mt-4 text-sm text-destructive">{metricsError}</p>
+          ) : metricsSeries.length === 0 ? (
+            <div className="mt-5 rounded-lg border border-dashed border-harbor/35 bg-fog/50 px-5 py-6">
+              <p className="text-sm text-muted-foreground">
+                No samples for{" "}
+                <code className="font-mono text-xs">{selectedApp.slug}</code> yet.
+                Deploy the app and keep the agent running — try{" "}
+                <code className="font-mono text-xs">
+                  baks metrics --app {selectedApp.slug}
+                </code>
+                .
+              </p>
+            </div>
+          ) : (
+            <ul className="mt-5 space-y-4">
+              {metricsSeries.map((series) => {
+                const cur = series.current;
+                const label = series.service
+                  ? `${series.service} · ${series.container}`
+                  : series.container;
+                const cpuHist = series.history.map((h) => h.cpuPercent);
+                const memHist = series.history.map((h) => h.memPercent);
+                return (
+                  <li
+                    key={`${series.service}-${series.container}`}
+                    className="rounded-lg border border-border/70 bg-background/40 px-4 py-4"
+                  >
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div>
+                        <p className="font-mono text-sm text-ink">{label}</p>
+                        <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                          {series.sampleCount} samples
+                          {series.newestAt
+                            ? ` · latest ${new Date(series.newestAt).toLocaleTimeString()}`
+                            : ""}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-6">
+                        <div>
+                          <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                            CPU
+                          </p>
+                          <p className="font-display text-2xl text-ink">
+                            {cur ? `${cur.cpuPercent.toFixed(2)}%` : "—"}
+                          </p>
+                          <Sparkline values={cpuHist} />
+                        </div>
+                        <div>
+                          <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                            Memory
+                          </p>
+                          <p className="font-display text-2xl text-ink">
+                            {cur ? `${cur.memPercent.toFixed(1)}%` : "—"}
+                          </p>
+                          <p className="font-mono text-[11px] text-muted-foreground">
+                            {cur
+                              ? `${formatBytes(cur.memUsageBytes)} / ${formatBytes(cur.memLimitBytes)}`
+                              : ""}
+                          </p>
+                          <Sparkline values={memHist} stroke="var(--signal)" />
+                        </div>
+                        <div>
+                          <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                            Restarts
+                          </p>
+                          <p className="font-display text-2xl text-ink">
+                            {cur ? cur.restartCount : "—"}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
+        <section className="animate-rise-delay rounded-xl border border-border/80 bg-card/80 p-6 backdrop-blur-sm">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="font-display text-2xl text-ink">Encrypted secrets</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                AES-256-GCM at rest via{" "}
+                <code className="font-mono text-xs">BAKS_SECRETS_KEY</code>. List
+                masks values; reveal is audited. Injected only on deploy/restart
+                {status?.secrets?.keySource
+                  ? ` · key source: ${status.secrets.keySource}`
+                  : ""}
+                .
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <input
+              type="text"
+              value={secretKey}
+              onChange={(e) => setSecretKey(e.target.value)}
+              placeholder="KEY"
+              className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-ink outline-none ring-harbor/30 focus:ring-2 sm:w-40"
+            />
+            <input
+              type="password"
+              value={secretValue}
+              onChange={(e) => setSecretValue(e.target.value)}
+              placeholder="value"
+              className="w-full flex-1 rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-ink outline-none ring-harbor/30 focus:ring-2"
+            />
+            <Button
+              className="rounded-md bg-signal text-primary-foreground hover:bg-signal/90"
+              disabled={!selectedApp || !secretKey.trim() || !secretValue || secretBusy}
+              onClick={() => void onSetSecret()}
+            >
+              Set & restart
+            </Button>
+          </div>
+
+          {!selectedApp ? (
+            <p className="mt-4 font-mono text-[11px] text-muted-foreground">
+              Select an app above to manage secrets.
+            </p>
+          ) : secrets.length === 0 ? (
+            <div className="mt-5 rounded-lg border border-dashed border-harbor/35 bg-fog/50 px-5 py-6">
+              <p className="text-sm text-muted-foreground">
+                No secrets for{" "}
+                <code className="font-mono text-xs">{selectedApp.slug}</code> yet.
+                Try{" "}
+                <code className="font-mono text-xs">
+                  baks secret set --app {selectedApp.slug} GREETING=&apos;…&apos;
+                </code>
+                .
+              </p>
+            </div>
+          ) : (
+            <ul className="mt-5 divide-y divide-border">
+              {secrets.map((sec) => (
+                <li
+                  key={sec.key}
+                  className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <p className="font-mono text-sm text-ink">{sec.key}</p>
+                    <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                      {revealedSecrets[sec.key] || sec.valueMask}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      className="rounded-md"
+                      disabled={secretBusy}
+                      onClick={() => void onRevealSecret(sec.key)}
+                    >
+                      Reveal
+                    </Button>
+                    <Button
+                      variant="outline"
+                      className="rounded-md text-destructive"
+                      disabled={secretBusy}
+                      onClick={() => void onUnsetSecret(sec.key)}
+                    >
+                      Unset
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
 
         <section className="animate-rise-delay rounded-xl border border-border/80 bg-card/80 p-6 backdrop-blur-sm">

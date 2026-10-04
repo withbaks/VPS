@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/cloudwithbaks/baks/internal/apiserver"
+	"github.com/cloudwithbaks/baks/internal/secretdata"
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
@@ -29,6 +30,20 @@ func main() {
 		log.Fatalf("postgres store: %v\nIs Postgres up? Try: docker compose up -d postgres", err)
 	}
 	defer st.Close()
+
+	box, err := secretdata.Open(dataDir)
+	if err != nil {
+		log.Fatalf("secrets key: %v", err)
+	}
+	st.SetSecretBox(box)
+	switch box.Source {
+	case "env":
+		log.Printf("secrets: AES-256-GCM via %s", secretdata.EnvKey)
+	case "file":
+		log.Printf("secrets: AES-256-GCM key file %s (set %s to override)", box.Path, secretdata.EnvKey)
+	case "generated":
+		log.Printf("secrets: generated AES-256-GCM key at %s — set %s for production", box.Path, secretdata.EnvKey)
+	}
 
 	srv := apiserver.New(st, baseDomain, proxyPort, tlsMode)
 	srv.GitHub = apiserver.GitHubConfig{

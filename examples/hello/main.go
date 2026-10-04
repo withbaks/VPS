@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -16,14 +17,35 @@ func main() {
 	if greeting == "" {
 		greeting = "Hello from Cloud with Baks"
 	}
+	replica := os.Getenv("BAKS_REPLICA")
+	if replica == "" {
+		replica = "1"
+	}
+	replicas := os.Getenv("BAKS_REPLICAS")
+	if replicas == "" {
+		replicas = "1"
+	}
+	hostname, _ := os.Hostname()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("ok"))
 	})
+	mux.HandleFunc("/whoami", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"replica":   replica,
+			"replicas":  replicas,
+			"hostname":  hostname,
+			"greeting":  greeting,
+			"app":       os.Getenv("BAKS_APP"),
+			"service":   os.Getenv("BAKS_SERVICE"),
+		})
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("X-Baks-Replica", replica)
 		fmt.Fprintf(w, `<!doctype html>
 <html lang="en">
 <head>
@@ -43,20 +65,21 @@ func main() {
     }
     main { text-align: center; padding: 2rem; }
     h1 { font-size: clamp(2rem, 5vw, 3.4rem); margin: 0 0 0.6rem; letter-spacing: -0.02em; }
-    p { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #4d635c; }
+    p { margin: 0.35rem 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #4d635c; }
   </style>
 </head>
 <body>
   <main>
     <h1>%s</h1>
     <p>served by baks deploy</p>
+    <p>replica %s / %s · %s</p>
   </main>
 </body>
 </html>
-`, greeting)
+`, greeting, replica, replicas, hostname)
 	})
 
 	addr := ":" + port
-	log.Printf("hello listening on %s", addr)
+	log.Printf("hello listening on %s (replica %s/%s)", addr, replica, replicas)
 	log.Fatal(http.ListenAndServe(addr, mux))
 }

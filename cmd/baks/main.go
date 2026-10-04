@@ -18,7 +18,7 @@ import (
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
-const version = "0.7.0-dev"
+const version = "0.11.0-dev"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -31,6 +31,16 @@ func main() {
 		fmt.Printf("baks %s\n", version)
 	case "deploy":
 		if err := runDeploy(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+	case "preview", "previews":
+		if err := runPreview(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+	case "policy":
+		if err := runPolicy(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
@@ -54,6 +64,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
+	case "secret", "secrets":
+		if err := runSecret(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
 	case "github":
 		if err := runGitHub(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -61,6 +76,16 @@ func main() {
 		}
 	case "status":
 		if err := runStatus(); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+	case "metrics", "metric":
+		if err := runMetrics(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+	case "scale":
+		if err := runScale(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
@@ -82,12 +107,17 @@ Usage:
 Commands:
   version    Print CLI version
   deploy     Build & ship an app (local --dir, baks.toml multi-service, or GitHub)
+  preview    List / destroy ephemeral preview deploys (or deploy --preview)
+  policy     Show or set CI/CD deploy policy (prod branches vs preview)
   rollback   Restore the previous healthy image for an app
   logs       Tail container logs via the control plane / agent (--service for multi)
   domain     Attach a custom hostname stub to an app
   addon      Create / list / attach / destroy managed Postgres & Redis
+  secret     Set / list / unset / reveal encrypted app secrets
+  metrics    Show CPU / memory / restart metrics for an app (or all)
+  scale      Set replica count for an app (single-host horizontal scale)
   github     Connect GitHub (OAuth / PAT / fixture dev) and list repos
-  status     Show control plane + agent + TLS + GitHub + addons status
+  status     Show control plane + agent + TLS + GitHub + addons + metrics + previews + scaling
   help       Show this help
 
 Environment:
@@ -118,6 +148,32 @@ func runStatus() error {
 		TLSNote       string `json:"tlsNote"`
 		ExampleAppURL string `json:"exampleAppURL"`
 		Message       string `json:"message"`
+		Secrets       struct {
+			Configured bool   `json:"configured"`
+			Cipher     string `json:"cipher"`
+			KeySource  string `json:"keySource"`
+		} `json:"secrets"`
+		Metrics struct {
+			Collecting    bool   `json:"collecting"`
+			RecentSamples int    `json:"recentSamples"`
+			IntervalHint  string `json:"intervalHint"`
+			NewestAt      string `json:"newestAt"`
+		} `json:"metrics"`
+		Previews struct {
+			ProductionBranches     []string `json:"productionBranches"`
+			PreviewPullRequests    bool     `json:"previewPullRequests"`
+			PreviewNonProdBranches bool     `json:"previewNonProdBranches"`
+			PreviewTTLHours        int      `json:"previewTTLHours"`
+			ActivePreviews         int      `json:"activePreviews"`
+		} `json:"previews"`
+		Scaling struct {
+			SingleHost    bool   `json:"singleHost"`
+			MaxReplicas   int    `json:"maxReplicas"`
+			TotalReplicas int    `json:"totalReplicas"`
+			ScaledApps    int    `json:"scaledApps"`
+			MultiNode     bool   `json:"multiNode"`
+			Note          string `json:"note"`
+		} `json:"scaling"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		fmt.Println(string(raw))
@@ -131,6 +187,25 @@ func runStatus() error {
 	fmt.Printf("  base domain:   %s\n", out.BaseDomain)
 	fmt.Printf("  proxy port:    %d\n", out.ProxyPort)
 	fmt.Printf("  tls mode:      %s\n", out.TLSMode)
+	if out.Secrets.Configured {
+		fmt.Printf("  secrets:       %s (key=%s)\n", out.Secrets.Cipher, out.Secrets.KeySource)
+	} else {
+		fmt.Printf("  secrets:       not configured\n")
+	}
+	if out.Metrics.Collecting {
+		fmt.Printf("  metrics:       collecting (%d samples / %s)\n", out.Metrics.RecentSamples, out.Metrics.IntervalHint)
+	} else {
+		fmt.Printf("  metrics:       waiting for agent samples\n")
+	}
+	if len(out.Previews.ProductionBranches) > 0 {
+		fmt.Printf("  policy:        prod=%v · PR previews=%v · ttl=%dh · active=%d\n",
+			out.Previews.ProductionBranches, out.Previews.PreviewPullRequests,
+			out.Previews.PreviewTTLHours, out.Previews.ActivePreviews)
+	}
+	if out.Scaling.MaxReplicas > 0 {
+		fmt.Printf("  scaling:       single-host · %d replica(s) across apps · max %d/app\n",
+			out.Scaling.TotalReplicas, out.Scaling.MaxReplicas)
+	}
 	if out.ExampleAppURL != "" {
 		fmt.Printf("  app URL form:  %s\n", out.ExampleAppURL)
 	}
@@ -170,6 +245,8 @@ func runStatus() error {
 			Slug          string             `json:"slug"`
 			Status        string             `json:"status"`
 			URL           string             `json:"url"`
+			Replicas      int                `json:"replicas"`
+			ReplicaPorts  []int              `json:"replicaPorts"`
 			CustomDomains []string           `json:"customDomains"`
 			GitHubRepo    string             `json:"githubRepo"`
 			GitHubBranch  string             `json:"githubBranch"`
@@ -188,7 +265,14 @@ func runStatus() error {
 		if url == "" {
 			url = "(pending)"
 		}
-		fmt.Printf("    - %s [%s] %s\n", a.Slug, a.Status, url)
+		reps := a.Replicas
+		if reps < 1 {
+			reps = 1
+		}
+		fmt.Printf("    - %s [%s] ×%d %s\n", a.Slug, a.Status, reps, url)
+		if len(a.ReplicaPorts) > 1 {
+			fmt.Printf("        upstreams: %v\n", a.ReplicaPorts)
+		}
 		if a.GitHubRepo != "" {
 			fmt.Printf("        repo: %s@%s\n", a.GitHubRepo, a.GitHubBranch)
 		}
@@ -204,7 +288,11 @@ func runStatus() error {
 			if svcURL == "" && !svc.Public {
 				svcURL = fmt.Sprintf("dns://%s:%d", svc.NetworkAlias, svc.Port)
 			}
-			fmt.Printf("        service: %s [%s/%s] %s\n", svc.Name, svc.Status, vis, svcURL)
+			svcReps := svc.Replicas
+			if svcReps < 1 {
+				svcReps = 1
+			}
+			fmt.Printf("        service: %s ×%d [%s/%s] %s\n", svc.Name, svcReps, svc.Status, vis, svcURL)
 		}
 	}
 
@@ -231,6 +319,524 @@ func runStatus() error {
 	fmt.Println("  addons:")
 	for _, a := range addonsBody.Addons {
 		fmt.Printf("    - %s (%s) [%s] → %s\n", a.Slug, a.Type, a.Status, a.EnvKey)
+	}
+	return nil
+}
+
+func runScale(args []string) error {
+	app := ""
+	replicas := 0
+	service := ""
+	noWait := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--replicas", "-r":
+			if i+1 >= len(args) {
+				return fmt.Errorf("%s requires a value", args[i])
+			}
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil {
+				return fmt.Errorf("invalid --replicas")
+			}
+			replicas = n
+			i++
+		case "--app", "--name", "-n", "-a":
+			if i+1 >= len(args) {
+				return fmt.Errorf("%s requires a value", args[i])
+			}
+			app = args[i+1]
+			i++
+		case "--service", "-s":
+			if i+1 >= len(args) {
+				return fmt.Errorf("%s requires a value", args[i])
+			}
+			service = args[i+1]
+			i++
+		case "--no-wait":
+			noWait = true
+		case "--help", "-h":
+			fmt.Print(`Usage:
+  baks scale <app> --replicas N [--service <name>] [--no-wait]
+
+Scale a running app to N container replicas on this host.
+Caddy load-balances public traffic across replica upstreams.
+For multi-service apps, pass --service to target one process
+(defaults to the primary/public service).
+
+Examples:
+  baks scale hello --replicas 3
+  baks scale shop --replicas 2 --service api
+`)
+			return nil
+		default:
+			if strings.HasPrefix(args[i], "-") {
+				return fmt.Errorf("unknown flag %s", args[i])
+			}
+			if app == "" {
+				app = args[i]
+			} else if replicas == 0 {
+				n, err := strconv.Atoi(args[i])
+				if err != nil {
+					return fmt.Errorf("unexpected argument %s", args[i])
+				}
+				replicas = n
+			}
+		}
+	}
+	if app == "" {
+		return fmt.Errorf("app name required")
+	}
+	if replicas < 1 {
+		return fmt.Errorf("--replicas N required (N >= 1)")
+	}
+
+	body := map[string]any{"replicas": replicas}
+	if service != "" {
+		body["service"] = service
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	resp, err := http.Post(apiBase()+"/v1/apps/"+app+"/scale", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	payload, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("scale failed: %s", strings.TrimSpace(string(payload)))
+	}
+	var out struct {
+		Deploy struct {
+			ID      string `json:"id"`
+			Status  string `json:"status"`
+			Message string `json:"message"`
+			URL     string `json:"url"`
+		} `json:"deploy"`
+		App struct {
+			Slug         string `json:"slug"`
+			Replicas     int    `json:"replicas"`
+			ReplicaPorts []int  `json:"replicaPorts"`
+			URL          string `json:"url"`
+		} `json:"app"`
+		Note string `json:"note"`
+	}
+	if err := json.Unmarshal(payload, &out); err != nil {
+		fmt.Println(string(payload))
+		return nil
+	}
+	fmt.Printf("scale queued for %s → %d replica(s)\n", out.App.Slug, replicas)
+	if service != "" {
+		fmt.Printf("  service: %s\n", service)
+	}
+	fmt.Printf("  deploy:  %s\n", out.Deploy.ID)
+	if out.Note != "" {
+		fmt.Printf("  note:    %s\n", out.Note)
+	}
+	if noWait {
+		return nil
+	}
+	client := &http.Client{Timeout: 60 * time.Second}
+	return waitForDeploy(client, apiBase(), out.Deploy.ID)
+}
+
+func runMetrics(args []string) error {
+	app := ""
+	limit := 12
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--app", "--name", "-n", "-a":
+			if i+1 >= len(args) {
+				return fmt.Errorf("%s requires a value", args[i])
+			}
+			app = args[i+1]
+			i++
+		case "--limit", "-l":
+			if i+1 >= len(args) {
+				return fmt.Errorf("%s requires a value", args[i])
+			}
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n <= 0 {
+				return fmt.Errorf("invalid --limit")
+			}
+			limit = n
+			i++
+		case "--help", "-h":
+			fmt.Print(`Usage:
+  baks metrics [--app <slug>] [--limit N]
+
+Show current CPU, memory, and restart counts (plus a short history)
+collected by the VPS agent from Docker stats.
+`)
+			return nil
+		default:
+			if strings.HasPrefix(args[i], "-") {
+				return fmt.Errorf("unknown flag %s", args[i])
+			}
+			if app == "" {
+				app = args[i]
+			}
+		}
+	}
+
+	path := "/v1/metrics"
+	if app != "" {
+		path = fmt.Sprintf("/v1/apps/%s/metrics?limit=%d", urlPathEscape(app), limit)
+	} else {
+		path = fmt.Sprintf("/v1/metrics?limit=%d", limit)
+	}
+	resp, err := http.Get(apiBase() + path)
+	if err != nil {
+		return fmt.Errorf("could not reach API at %s: %w", apiBase(), err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("metrics failed: %s", strings.TrimSpace(string(raw)))
+	}
+
+	if app != "" {
+		var body struct {
+			App    string `json:"app"`
+			Series []struct {
+				Service   string `json:"service"`
+				Container string `json:"container"`
+				Current   *struct {
+					CPUPercent    float64 `json:"cpuPercent"`
+					MemUsageBytes int64   `json:"memUsageBytes"`
+					MemLimitBytes int64   `json:"memLimitBytes"`
+					MemPercent    float64 `json:"memPercent"`
+					RestartCount  int     `json:"restartCount"`
+					CollectedAt   string  `json:"collectedAt"`
+				} `json:"current"`
+				History []struct {
+					CPUPercent   float64 `json:"cpuPercent"`
+					MemPercent   float64 `json:"memPercent"`
+					RestartCount int     `json:"restartCount"`
+				} `json:"history"`
+				SampleCount int `json:"sampleCount"`
+			} `json:"series"`
+			Note string `json:"note"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			fmt.Println(string(raw))
+			return nil
+		}
+		fmt.Printf("Cloud with Baks — metrics for %s\n", body.App)
+		if len(body.Series) == 0 {
+			fmt.Println("  (no samples yet — is the agent running and the app deployed?)")
+			return nil
+		}
+		for _, s := range body.Series {
+			label := s.Container
+			if s.Service != "" {
+				label = s.Service + " (" + s.Container + ")"
+			}
+			fmt.Printf("  %s\n", label)
+			if s.Current == nil {
+				fmt.Println("    current: (waiting for first sample)")
+				continue
+			}
+			fmt.Printf("    cpu:      %.2f%%\n", s.Current.CPUPercent)
+			fmt.Printf("    memory:   %s / %s (%.1f%%)\n",
+				formatBytes(s.Current.MemUsageBytes),
+				formatBytes(s.Current.MemLimitBytes),
+				s.Current.MemPercent,
+			)
+			fmt.Printf("    restarts: %d\n", s.Current.RestartCount)
+			fmt.Printf("    samples:  %d\n", s.SampleCount)
+			if len(s.History) > 1 {
+				fmt.Print("    cpu hist: ")
+				start := 0
+				if len(s.History) > limit {
+					start = len(s.History) - limit
+				}
+				for i, h := range s.History[start:] {
+					if i > 0 {
+						fmt.Print(" ")
+					}
+					fmt.Printf("%.1f", h.CPUPercent)
+				}
+				fmt.Println("%")
+			}
+		}
+		return nil
+	}
+
+	var body struct {
+		Apps []struct {
+			App struct {
+				Slug   string `json:"slug"`
+				Status string `json:"status"`
+			} `json:"app"`
+			Series []struct {
+				Service  string `json:"service"`
+				Current  *struct {
+					CPUPercent   float64 `json:"cpuPercent"`
+					MemPercent   float64 `json:"memPercent"`
+					RestartCount int     `json:"restartCount"`
+				} `json:"current"`
+			} `json:"series"`
+		} `json:"apps"`
+		Metrics struct {
+			Collecting bool `json:"collecting"`
+		} `json:"metrics"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		fmt.Println(string(raw))
+		return nil
+	}
+	fmt.Println("Cloud with Baks — metrics")
+	if !body.Metrics.Collecting {
+		fmt.Println("  collector: idle (start agent + deploy an app)")
+	} else {
+		fmt.Println("  collector: active")
+	}
+	if len(body.Apps) == 0 {
+		fmt.Println("  (no apps)")
+		return nil
+	}
+	for _, a := range body.Apps {
+		fmt.Printf("  %s [%s]\n", a.App.Slug, a.App.Status)
+		if len(a.Series) == 0 {
+			fmt.Println("    (no samples)")
+			continue
+		}
+		for _, s := range a.Series {
+			prefix := "    "
+			if s.Service != "" {
+				prefix = "    " + s.Service + ": "
+			}
+			if s.Current == nil {
+				fmt.Printf("%s(waiting)\n", prefix)
+				continue
+			}
+			fmt.Printf("%scpu %.2f%%  mem %.1f%%  restarts %d\n",
+				prefix, s.Current.CPUPercent, s.Current.MemPercent, s.Current.RestartCount)
+		}
+	}
+	return nil
+}
+
+func formatBytes(n int64) string {
+	if n <= 0 {
+		return "0B"
+	}
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%dB", n)
+	}
+	div, exp := int64(unit), 0
+	for v := n / unit; v >= unit; v /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f%ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+func urlPathEscape(s string) string {
+	return strings.ReplaceAll(s, " ", "%20")
+}
+
+func runSecret(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: baks secret <set|list|unset|reveal> …")
+	}
+	switch args[0] {
+	case "set":
+		return runSecretSet(args[1:])
+	case "list", "ls":
+		return runSecretList(args[1:])
+	case "unset", "rm", "delete":
+		return runSecretUnset(args[1:])
+	case "reveal", "get":
+		return runSecretReveal(args[1:])
+	case "help", "--help", "-h":
+		fmt.Print(`Usage:
+  baks secret set --app <app> KEY=VALUE [--no-restart]
+  baks secret list --app <app>
+  baks secret unset --app <app> KEY [--no-restart]
+  baks secret reveal --app <app> KEY
+
+Secrets are AES-256-GCM encrypted in the control-plane DB (never plaintext).
+List masks values. Reveal is audited. Values inject into containers on deploy/restart.
+Plain --env on deploy stays separate; addon DATABASE_URL / REDIS_URL still win on conflict.
+`)
+		return nil
+	default:
+		return fmt.Errorf("unknown secret subcommand: %s", args[0])
+	}
+}
+
+func parseSecretAppArgs(args []string) (app string, rest []string, noRestart bool, err error) {
+	rest = []string{}
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--app", "-a", "--name", "-n":
+			i++
+			if i >= len(args) {
+				return "", nil, false, fmt.Errorf("%s requires a value", args[i-1])
+			}
+			app = args[i]
+		case "--no-restart":
+			noRestart = true
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	return app, rest, noRestart, nil
+}
+
+func runSecretSet(args []string) error {
+	app, rest, noRestart, err := parseSecretAppArgs(args)
+	if err != nil {
+		return err
+	}
+	if app == "" || len(rest) == 0 {
+		return fmt.Errorf("usage: baks secret set --app <app> KEY=VALUE")
+	}
+	pair := rest[0]
+	eq := strings.IndexByte(pair, '=')
+	if eq <= 0 {
+		return fmt.Errorf("expected KEY=VALUE, got %q", pair)
+	}
+	key, value := pair[:eq], pair[eq+1:]
+	body := map[string]any{"key": key, "value": value}
+	if noRestart {
+		body["restart"] = false
+	}
+	rawBody, _ := json.Marshal(body)
+	req, err := http.NewRequest(http.MethodPost, apiBase()+"/v1/apps/"+slugify(app)+"/secrets", bytes.NewReader(rawBody))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("could not reach API at %s: %w", apiBase(), err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("API returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+	}
+	var out struct {
+		Secret map[string]any `json:"secret"`
+		Note   string         `json:"note"`
+	}
+	_ = json.Unmarshal(raw, &out)
+	mask, _ := out.Secret["valueMask"].(string)
+	fmt.Printf("secret set: %s=%s (encrypted at rest)\n", key, mask)
+	if out.Note != "" {
+		fmt.Printf("  %s\n", out.Note)
+	}
+	return nil
+}
+
+func runSecretList(args []string) error {
+	app, _, _, err := parseSecretAppArgs(args)
+	if err != nil {
+		return err
+	}
+	if app == "" {
+		return fmt.Errorf("usage: baks secret list --app <app>")
+	}
+	resp, err := http.Get(apiBase() + "/v1/apps/" + slugify(app) + "/secrets")
+	if err != nil {
+		return fmt.Errorf("could not reach API at %s: %w", apiBase(), err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("API returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+	}
+	var out struct {
+		Secrets []struct {
+			Key       string `json:"key"`
+			ValueMask string `json:"valueMask"`
+			UpdatedAt string `json:"updatedAt"`
+		} `json:"secrets"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		fmt.Println(string(raw))
+		return nil
+	}
+	if len(out.Secrets) == 0 {
+		fmt.Printf("No secrets for %s. Set one with: baks secret set --app %s KEY=VALUE\n", slugify(app), slugify(app))
+		return nil
+	}
+	for _, sec := range out.Secrets {
+		fmt.Printf("%-24s %s\n", sec.Key, sec.ValueMask)
+	}
+	return nil
+}
+
+func runSecretUnset(args []string) error {
+	app, rest, noRestart, err := parseSecretAppArgs(args)
+	if err != nil {
+		return err
+	}
+	if app == "" || len(rest) == 0 {
+		return fmt.Errorf("usage: baks secret unset --app <app> KEY")
+	}
+	key := rest[0]
+	url := apiBase() + "/v1/apps/" + slugify(app) + "/secrets/" + key
+	if noRestart {
+		url += "?restart=false"
+	}
+	req, err := http.NewRequest(http.MethodDelete, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("API returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+	}
+	fmt.Printf("secret unset: %s\n", key)
+	return nil
+}
+
+func runSecretReveal(args []string) error {
+	app, rest, _, err := parseSecretAppArgs(args)
+	if err != nil {
+		return err
+	}
+	if app == "" || len(rest) == 0 {
+		return fmt.Errorf("usage: baks secret reveal --app <app> KEY")
+	}
+	key := rest[0]
+	req, err := http.NewRequest(http.MethodGet, apiBase()+"/v1/apps/"+slugify(app)+"/secrets/"+key, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Baks-Actor", "cli")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("API returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+	}
+	var out struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+		Note  string `json:"note"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		fmt.Println(string(raw))
+		return nil
+	}
+	fmt.Printf("%s=%s\n", out.Key, out.Value)
+	if out.Note != "" {
+		fmt.Printf("  (%s)\n", out.Note)
 	}
 	return nil
 }
@@ -633,6 +1239,9 @@ func runDeploy(args []string) error {
 	dirSet := false
 	portSet := false
 	healthSet := false
+	preview := false
+	previewKey := ""
+	strategy := ""
 
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -667,6 +1276,22 @@ func runDeploy(args []string) error {
 				return fmt.Errorf("--branch requires a value")
 			}
 			branch = args[i]
+		case "--preview":
+			preview = true
+		case "--pr":
+			i++
+			if i >= len(args) {
+				return fmt.Errorf("--pr requires a PR number or key")
+			}
+			preview = true
+			previewKey = args[i]
+		case "--preview-key":
+			i++
+			if i >= len(args) {
+				return fmt.Errorf("--preview-key requires a value")
+			}
+			preview = true
+			previewKey = args[i]
 		case "--port":
 			i++
 			if i >= len(args) {
@@ -685,6 +1310,15 @@ func runDeploy(args []string) error {
 			}
 			healthPath = args[i]
 			healthSet = true
+		case "--strategy":
+			i++
+			if i >= len(args) {
+				return fmt.Errorf("--strategy requires rolling|recreate")
+			}
+			strategy = store.NormalizeStrategy(args[i])
+			if strategy == "" {
+				return fmt.Errorf("invalid --strategy %q (want rolling|recreate)", args[i])
+			}
 		case "--env", "-e":
 			i++
 			if i >= len(args) {
@@ -702,17 +1336,26 @@ func runDeploy(args []string) error {
   baks deploy --name <app> --dir <path> [options]          # local upload
   baks deploy --name <app> --repo owner/name [--branch main]
   baks deploy --name <app>                                 # linked repo
+  baks deploy --preview --pr 12 --name <app> --dir <path>  # ephemeral preview
 
 Options:
   --ref <label|sha>   Commit / branch label recorded on the deploy
+  --preview           Ship to an ephemeral URL (does not replace production)
+  --pr <n|key>        Preview key (pr-12). Implies --preview
+  --preview-key <k>   Explicit preview key. Implies --preview
   --port 8080         Container listen port (primary service)
   --health /health    Health check path (primary service)
+  --strategy rolling|recreate
+                      Rolling (default when replicas>1): drain → replace →
+                      health-gate → promote one replica at a time.
+                      Recreate: replace all then update the edge.
   --env KEY=VALUE     Env var (repeatable)
   --no-wait           Do not wait for the agent
 
 Local --dir uploads a tarball. If the directory contains baks.toml or
 baks.yaml, every [[services]] entry is built and wired on baks-net.
 Repo deploys clone on the agent and use the same BuildKit → registry → Caddy path.
+Preview URLs look like https://pr-12-<app>.<base-domain>.
 `)
 			return nil
 		default:
@@ -748,6 +1391,10 @@ Repo deploys clone on the agent and use the same BuildKit → registry → Caddy
 		dirSet = true
 	}
 
+	if preview && previewKey == "" {
+		previewKey = fmt.Sprintf("manual-%d", time.Now().UTC().Unix()%100000)
+	}
+
 	if useGit {
 		if appName == "" {
 			if parts := strings.Split(repo, "/"); len(parts) == 2 {
@@ -762,12 +1409,22 @@ Repo deploys clone on the agent and use the same BuildKit → registry → Caddy
 		if ref == "" {
 			ref = branch
 		}
-		fmt.Println("Cloud with Baks — deploy (GitHub)")
-		fmt.Printf("  app:    %s\n", appName)
+		if preview {
+			fmt.Println("Cloud with Baks — preview deploy (GitHub)")
+			fmt.Printf("  parent: %s\n", appName)
+			fmt.Printf("  key:    %s\n", store.NormalizePreviewKey(previewKey))
+			fmt.Printf("  slug:   %s\n", store.PreviewSlug(previewKey, slugify(appName)))
+		} else {
+			fmt.Println("Cloud with Baks — deploy (GitHub)")
+			fmt.Printf("  app:    %s\n", appName)
+		}
 		fmt.Printf("  repo:   %s@%s\n", repo, branch)
 		fmt.Printf("  ref:    %s\n", ref)
 		fmt.Printf("  port:   %d\n", port)
 		fmt.Printf("  health: %s\n", healthPath)
+		if strategy != "" {
+			fmt.Printf("  strategy: %s\n", strategy)
+		}
 		fmt.Printf("  api:    %s\n", apiURL)
 		fmt.Println()
 
@@ -780,6 +1437,11 @@ Repo deploys clone on the agent and use the same BuildKit → registry → Caddy
 			"port":       port,
 			"healthPath": healthPath,
 			"env":        envVars,
+			"preview":    preview,
+			"previewKey": previewKey,
+		}
+		if strategy != "" {
+			payload["strategy"] = strategy
 		}
 		rawBody, _ := json.Marshal(payload)
 		req, err := http.NewRequest(http.MethodPost, apiURL+"/v1/deploys", bytes.NewReader(rawBody))
@@ -800,15 +1462,26 @@ Repo deploys clone on the agent and use the same BuildKit → registry → Caddy
 			ID      string `json:"id"`
 			Status  string `json:"status"`
 			Message string `json:"message"`
+			URL     string `json:"url"`
+			Deploy  *struct {
+				ID string `json:"id"`
+			} `json:"deploy"`
 		}
 		if err := json.Unmarshal(raw, &dep); err != nil {
 			return fmt.Errorf("decode deploy response: %w", err)
 		}
-		fmt.Printf("Queued %s — %s\n", dep.ID, dep.Message)
+		id := dep.ID
+		if id == "" && dep.Deploy != nil {
+			id = dep.Deploy.ID
+		}
+		fmt.Printf("Queued %s — %s\n", id, dep.Message)
+		if dep.URL != "" {
+			fmt.Printf("Preview URL: %s\n", dep.URL)
+		}
 		if !wait {
 			return nil
 		}
-		return waitForDeploy(client, apiURL, dep.ID)
+		return waitForDeploy(client, apiURL, id)
 	}
 
 	if dir == "" {
@@ -847,12 +1520,22 @@ Repo deploys clone on the agent and use the same BuildKit → registry → Caddy
 		return fmt.Errorf("no Dockerfile or baks.toml/yaml in %s", absDir)
 	}
 
-	fmt.Println("Cloud with Baks — deploy")
-	fmt.Printf("  app:    %s\n", appName)
+	if preview {
+		fmt.Println("Cloud with Baks — preview deploy")
+		fmt.Printf("  parent: %s\n", appName)
+		fmt.Printf("  key:    %s\n", store.NormalizePreviewKey(previewKey))
+		fmt.Printf("  slug:   %s\n", store.PreviewSlug(previewKey, slugify(appName)))
+	} else {
+		fmt.Println("Cloud with Baks — deploy")
+		fmt.Printf("  app:    %s\n", appName)
+	}
 	fmt.Printf("  dir:    %s\n", absDir)
 	fmt.Printf("  ref:    %s\n", ref)
 	fmt.Printf("  port:   %d\n", port)
 	fmt.Printf("  health: %s\n", healthPath)
+	if strategy != "" {
+		fmt.Printf("  strategy: %s\n", strategy)
+	}
 	if len(services) > 0 {
 		fmt.Printf("  services (%d):\n", len(services))
 		for _, svc := range services {
@@ -878,8 +1561,16 @@ Repo deploys clone on the agent and use the same BuildKit → registry → Caddy
 	_ = w.WriteField("ref", ref)
 	_ = w.WriteField("port", strconv.Itoa(port))
 	_ = w.WriteField("healthPath", healthPath)
+	if strategy != "" {
+		_ = w.WriteField("strategy", strategy)
+	}
 	envJSON, _ := json.Marshal(envVars)
 	_ = w.WriteField("env", string(envJSON))
+	if preview {
+		_ = w.WriteField("preview", "true")
+		_ = w.WriteField("previewKey", previewKey)
+		_ = w.WriteField("pr", previewKey)
+	}
 	if len(services) > 0 {
 		svcJSON, _ := json.Marshal(services)
 		_ = w.WriteField("services", string(svcJSON))
@@ -922,16 +1613,26 @@ Repo deploys clone on the agent and use the same BuildKit → registry → Caddy
 		Status  string `json:"status"`
 		Message string `json:"message"`
 		URL     string `json:"url"`
+		Deploy  *struct {
+			ID string `json:"id"`
+		} `json:"deploy"`
 	}
 	if err := json.Unmarshal(raw, &dep); err != nil {
 		return fmt.Errorf("decode deploy response: %w", err)
 	}
-	fmt.Printf("Queued %s — %s\n", dep.ID, dep.Message)
+	id := dep.ID
+	if id == "" && dep.Deploy != nil {
+		id = dep.Deploy.ID
+	}
+	fmt.Printf("Queued %s — %s\n", id, dep.Message)
+	if dep.URL != "" {
+		fmt.Printf("Preview URL: %s\n", dep.URL)
+	}
 
 	if !wait {
 		return nil
 	}
-	return waitForDeploy(client, apiURL, dep.ID)
+	return waitForDeploy(client, apiURL, id)
 }
 
 func fetchApp(client *http.Client, apiURL, slug string) (struct {
@@ -1120,6 +1821,7 @@ Restores the previous healthy image for an app (no rebuild).
 func waitForDeploy(client *http.Client, apiURL, id string) error {
 	fmt.Println("Waiting for agent…")
 	deadline := time.Now().Add(10 * time.Minute)
+	lastLine := ""
 	for time.Now().Before(deadline) {
 		time.Sleep(2 * time.Second)
 		st, err := getDeploy(client, apiURL, id)
@@ -1127,11 +1829,33 @@ func waitForDeploy(client *http.Client, apiURL, id string) error {
 			fmt.Printf("  poll error: %v\n", err)
 			continue
 		}
-		fmt.Printf("  [%s] %s\n", st.Status, st.Message)
+		line := fmt.Sprintf("[%s] %s", st.Status, st.Message)
+		if st.Strategy != "" || st.ReplicasTotal > 0 {
+			prog := ""
+			if st.ReplicasTotal > 0 {
+				prog = fmt.Sprintf(" %d/%d", st.ReplicasUpdated, st.ReplicasTotal)
+			}
+			strat := st.Strategy
+			if strat == "" {
+				strat = "-"
+			}
+			line = fmt.Sprintf("[%s|%s%s] %s", st.Status, strat, prog, st.Message)
+		}
+		if line != lastLine {
+			fmt.Printf("  %s\n", line)
+			lastLine = line
+		}
 		switch st.Status {
 		case "running":
 			fmt.Println()
 			fmt.Printf("Live: %s\n", st.URL)
+			if st.Strategy != "" {
+				fmt.Printf("Strategy: %s\n", st.Strategy)
+			}
+			return nil
+		case "destroyed":
+			fmt.Println()
+			fmt.Println("Destroyed.")
 			return nil
 		case "failed":
 			return fmt.Errorf("deploy failed: %s", st.Message)
@@ -1140,11 +1864,226 @@ func waitForDeploy(client *http.Client, apiURL, id string) error {
 	return fmt.Errorf("timed out waiting for deploy %s", id)
 }
 
+func runPreview(args []string) error {
+	apiURL := apiBase()
+	client := &http.Client{Timeout: 60 * time.Second}
+	if len(args) == 0 {
+		args = []string{"list"}
+	}
+	switch args[0] {
+	case "list", "ls":
+		resp, err := client.Get(apiURL + "/v1/previews")
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode >= 300 {
+			return fmt.Errorf("API %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+		}
+		var out struct {
+			Previews []struct {
+				Slug       string  `json:"slug"`
+				Status     string  `json:"status"`
+				URL        string  `json:"url"`
+				ParentSlug string  `json:"parentSlug"`
+				PreviewKey string  `json:"previewKey"`
+				PreviewRef string  `json:"previewRef"`
+				ExpiresAt  *string `json:"expiresAt"`
+			} `json:"previews"`
+			Policy store.DeployPolicy `json:"policy"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			fmt.Println(string(raw))
+			return nil
+		}
+		fmt.Println("Cloud with Baks — preview deploys")
+		fmt.Printf("  policy: prod=%v · PR previews=%v · ttl=%dh\n",
+			out.Policy.ProductionBranches, out.Policy.PreviewPullRequests, out.Policy.PreviewTTLHours)
+		if len(out.Previews) == 0 {
+			fmt.Println("  (none)")
+			return nil
+		}
+		for _, p := range out.Previews {
+			exp := ""
+			if p.ExpiresAt != nil {
+				exp = " expires=" + *p.ExpiresAt
+			}
+			fmt.Printf("  • %s  parent=%s  key=%s  %s\n    %s%s\n",
+				p.Slug, p.ParentSlug, p.PreviewKey, p.Status, p.URL, exp)
+		}
+		return nil
+	case "destroy", "rm", "delete", "teardown":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: baks preview destroy <slug|id>")
+		}
+		id := args[1]
+		req, err := http.NewRequest(http.MethodDelete, apiURL+"/v1/previews/"+id, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode >= 300 {
+			return fmt.Errorf("API %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+		}
+		var out struct {
+			Deploy struct {
+				ID      string `json:"id"`
+				Message string `json:"message"`
+			} `json:"deploy"`
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(raw, &out)
+		fmt.Printf("Teardown queued: %s — %s\n", out.Deploy.ID, out.Deploy.Message)
+		if out.Deploy.ID != "" {
+			return waitForDeploy(client, apiURL, out.Deploy.ID)
+		}
+		return nil
+	case "help", "--help", "-h":
+		fmt.Print(`Usage:
+  baks preview list
+  baks preview destroy <slug|id>
+  baks deploy --preview --pr 12 --name <app> --dir <path>
+`)
+		return nil
+	default:
+		return fmt.Errorf("unknown preview subcommand %q (list|destroy)", args[0])
+	}
+}
+
+func runPolicy(args []string) error {
+	apiURL := apiBase()
+	client := &http.Client{Timeout: 30 * time.Second}
+	if len(args) == 0 || args[0] == "show" || args[0] == "get" {
+		resp, err := client.Get(apiURL + "/v1/policy")
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode >= 300 {
+			return fmt.Errorf("API %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+		}
+		var out struct {
+			Policy store.DeployPolicy `json:"policy"`
+			Note   string             `json:"note"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			fmt.Println(string(raw))
+			return nil
+		}
+		fmt.Println("Cloud with Baks — deploy policy")
+		fmt.Printf("  productionBranches:          %v\n", out.Policy.ProductionBranches)
+		fmt.Printf("  previewPullRequests:         %v\n", out.Policy.PreviewPullRequests)
+		fmt.Printf("  previewNonProductionBranches:%v\n", out.Policy.PreviewNonProdBranches)
+		fmt.Printf("  previewTTLHours:             %d\n", out.Policy.PreviewTTLHours)
+		if out.Note != "" {
+			fmt.Printf("  note: %s\n", out.Note)
+		}
+		return nil
+	}
+	if args[0] == "set" {
+		// baks policy set --prod main,master --preview-pr true --ttl 72
+		p := store.DefaultDeployPolicy()
+		// Start from current
+		if resp, err := client.Get(apiURL + "/v1/policy"); err == nil {
+			defer resp.Body.Close()
+			var cur struct {
+				Policy store.DeployPolicy `json:"policy"`
+			}
+			if json.NewDecoder(resp.Body).Decode(&cur) == nil {
+				p = cur.Policy
+			}
+		}
+		for i := 1; i < len(args); i++ {
+			switch args[i] {
+			case "--prod", "--production-branches":
+				i++
+				if i >= len(args) {
+					return fmt.Errorf("--prod requires comma-separated branches")
+				}
+				parts := strings.Split(args[i], ",")
+				p.ProductionBranches = nil
+				for _, b := range parts {
+					b = strings.TrimSpace(b)
+					if b != "" {
+						p.ProductionBranches = append(p.ProductionBranches, b)
+					}
+				}
+			case "--preview-pr":
+				i++
+				if i >= len(args) {
+					return fmt.Errorf("--preview-pr requires true|false")
+				}
+				p.PreviewPullRequests = strings.EqualFold(args[i], "true") || args[i] == "1"
+			case "--preview-branches":
+				i++
+				if i >= len(args) {
+					return fmt.Errorf("--preview-branches requires true|false")
+				}
+				p.PreviewNonProdBranches = strings.EqualFold(args[i], "true") || args[i] == "1"
+			case "--ttl":
+				i++
+				if i >= len(args) {
+					return fmt.Errorf("--ttl requires hours")
+				}
+				h, err := strconv.Atoi(args[i])
+				if err != nil {
+					return fmt.Errorf("invalid --ttl")
+				}
+				p.PreviewTTLHours = h
+			case "--help", "-h":
+				fmt.Print(`Usage:
+  baks policy show
+  baks policy set --prod main,master --preview-pr true --preview-branches false --ttl 72
+`)
+				return nil
+			default:
+				return fmt.Errorf("unknown flag: %s", args[i])
+			}
+		}
+		rawBody, _ := json.Marshal(p)
+		req, err := http.NewRequest(http.MethodPut, apiURL+"/v1/policy", bytes.NewReader(rawBody))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode >= 300 {
+			return fmt.Errorf("API %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+		}
+		fmt.Println("Policy updated.")
+		return runPolicy([]string{"show"})
+	}
+	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		fmt.Print(`Usage:
+  baks policy show
+  baks policy set --prod main,master --preview-pr true --preview-branches false --ttl 72
+`)
+		return nil
+	}
+	return fmt.Errorf("usage: baks policy [show|set …]")
+}
+
 func getDeploy(client *http.Client, apiURL, id string) (*struct {
-	ID      string `json:"id"`
-	Status  string `json:"status"`
-	Message string `json:"message"`
-	URL     string `json:"url"`
+	ID              string `json:"id"`
+	Status          string `json:"status"`
+	Message         string `json:"message"`
+	URL             string `json:"url"`
+	Strategy        string `json:"strategy"`
+	ReplicasUpdated int    `json:"replicasUpdated"`
+	ReplicasTotal   int    `json:"replicasTotal"`
+	Step            string `json:"step"`
 }, error) {
 	resp, err := client.Get(apiURL + "/v1/deploys/" + id)
 	if err != nil {
@@ -1156,10 +2095,14 @@ func getDeploy(client *http.Client, apiURL, id string) (*struct {
 		return nil, fmt.Errorf("%s: %s", resp.Status, string(raw))
 	}
 	var st struct {
-		ID      string `json:"id"`
-		Status  string `json:"status"`
-		Message string `json:"message"`
-		URL     string `json:"url"`
+		ID              string `json:"id"`
+		Status          string `json:"status"`
+		Message         string `json:"message"`
+		URL             string `json:"url"`
+		Strategy        string `json:"strategy"`
+		ReplicasUpdated int    `json:"replicasUpdated"`
+		ReplicasTotal   int    `json:"replicasTotal"`
+		Step            string `json:"step"`
 	}
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return nil, err

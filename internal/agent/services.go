@@ -14,6 +14,9 @@ import (
 // handleMultiDeploy builds and runs every service in a multi-service app group.
 func (d *Daemon) handleMultiDeploy(job *deployJob, srcDir string) error {
 	slug := slugify(job.AppName)
+	if job.AppSlug != "" {
+		slug = slugify(job.AppSlug)
+	}
 	tag := strings.TrimPrefix(job.ID, "dep_")
 	if len(tag) > 12 {
 		tag = tag[:12]
@@ -27,8 +30,10 @@ func (d *Daemon) handleMultiDeploy(job *deployJob, srcDir string) error {
 
 	results := make([]store.AppService, 0, len(job.Services))
 	var primaryURL, primaryContainer string
-	var primaryHostPort int
+	var primaryHostPort, primaryReplicas int
 	var primaryImage string
+	var primaryPorts []int
+	var primaryContainers []string
 
 	// Build all images first so a failed build doesn't leave a half-replaced group.
 	built := make([]store.AppService, len(job.Services))
@@ -62,86 +67,81 @@ func (d *Daemon) handleMultiDeploy(job *deployJob, srcDir string) error {
 
 	domains := d.fetchCustomDomains(slug)
 
+	strategy := jobStrategy(job)
 	for _, svc := range built {
-		containerName := fmt.Sprintf("baks-%s-%s", slug, svc.Name)
-		portKey := slug + "/" + svc.Name
-		hostPort := d.allocatePort(portKey)
-
+		replicas := store.EffectiveReplicas(svc.Replicas)
+		if svc.Primary && job.Replicas > 1 {
+			replicas = jobReplicas(job)
+		}
+		prevImg := svc.PreviousImage
+		if prevImg == "" {
+			prevImg = job.PreviousImage
+		}
 		_ = d.report(job.ID, map[string]any{
-			"status":  "starting",
-			"message": fmt.Sprintf("Starting service %s on host port %d (public=%v)", svc.Name, hostPort, svc.Public),
-			"image":   svc.Image,
+			"status":          "starting",
+			"message":         fmt.Sprintf("Starting service %s ×%d (%s, public=%v)", svc.Name, replicas, strategy, svc.Public),
+			"image":           svc.Image,
+			"strategy":        strategy,
+			"replicasTotal":   replicas,
+			"replicasUpdated": 0,
+			"step":            "starting " + svc.Name,
 		})
-
-		env := map[string]string{}
-		for k, v := range job.Env {
-			env[k] = v
-		}
-		if _, ok := env["PORT"]; !ok {
-			env["PORT"] = fmt.Sprintf("%d", svc.Port)
-		}
-		// Inject sibling service private URLs (API_URL, WEB_URL, …).
-		for _, sibling := range built {
-			key := strings.ToUpper(strings.ReplaceAll(sibling.Name, "-", "_")) + "_URL"
-			env[key] = fmt.Sprintf("http://%s:%d", sibling.Name, sibling.Port)
-		}
-
-		aliases := []string{svc.Name, svc.Name + "." + slug}
-		if err := dockerRun(runOpts{
-			Name:          containerName,
-			Slug:          slug,
-			Image:         svc.Image,
-			HostPort:      hostPort,
-			ContainerPort: svc.Port,
-			Env:           env,
-			HealthPath:    svc.HealthPath,
-			NetworkAlias:  aliases,
-			Service:       svc.Name,
-		}); err != nil {
-			return fmt.Errorf("service %s run: %w", svc.Name, err)
-		}
 
 		health := svc.HealthPath
 		if health == "" {
 			health = "/health"
 		}
-		directURL := fmt.Sprintf("http://127.0.0.1:%d%s", hostPort, health)
-		if err := waitHealthy(containerName, 45*time.Second); err != nil {
-			if probeErr := httpProbe(directURL, 20*time.Second); probeErr != nil {
-				return fmt.Errorf("service %s: %v; probe: %v", svc.Name, err, probeErr)
-			}
+		var routeDomains []string
+		if svc.Primary {
+			routeDomains = domains
+		}
+		result, err := d.reconcileReplicas(replicaPlan{
+			Slug:          slug,
+			Service:       svc.Name,
+			Image:         svc.Image,
+			PreviousImage: prevImg,
+			ContainerPort: svc.Port,
+			HealthPath:    health,
+			Env:           multiServiceEnv(job.Env, built, svc),
+			Replicas:      replicas,
+			Public:        svc.Public,
+			Primary:       svc.Primary,
+			Domains:       routeDomains,
+			Strategy:      strategy,
+			BatchSize:     job.BatchSize,
+			DeployID:      job.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("service %s: %w", svc.Name, err)
 		}
 
 		out := svc
-		out.Container = containerName
-		out.HostPort = hostPort
+		out.Container = result.Containers[0]
+		out.Containers = result.Containers
+		out.HostPort = result.Ports[0]
+		out.ReplicaPorts = result.Ports
+		out.Replicas = replicas
 		out.NetworkAlias = svc.Name
 		out.Status = "running"
 		out.HealthPath = health
-
 		if svc.Public {
-			routeSlug := publicRouteSlug(slug, svc)
-			var routeDomains []string
-			if svc.Primary {
-				routeDomains = domains
-			}
-			if err := d.proxy.SetRoute(routeSlug, hostPort, routeDomains); err != nil {
-				return fmt.Errorf("caddy route %s: %w", routeSlug, err)
-			}
-			out.URL = d.proxy.AppURL(routeSlug)
+			out.URL = d.proxy.AppURL(publicRouteSlug(slug, svc))
 			proxyHealth := out.URL + health
 			insecureTLS := d.cfg.TLSMode == TLSModeInternal
 			if err := httpProbe(proxyHealth, 15*time.Second, insecureTLS); err != nil {
-				log.Printf("warning: proxy probe %s: %v", routeSlug, err)
+				log.Printf("warning: proxy probe %s: %v", publicRouteSlug(slug, svc), err)
 			}
 		}
 
 		results = append(results, out)
 		if svc.Primary || (primaryURL == "" && svc.Public) {
 			primaryURL = out.URL
-			primaryContainer = containerName
-			primaryHostPort = hostPort
+			primaryContainer = out.Container
+			primaryHostPort = out.HostPort
 			primaryImage = svc.Image
+			primaryReplicas = replicas
+			primaryPorts = result.Ports
+			primaryContainers = result.Containers
 		}
 	}
 
@@ -150,6 +150,9 @@ func (d *Daemon) handleMultiDeploy(job *deployJob, srcDir string) error {
 		primaryHostPort = results[0].HostPort
 		primaryImage = results[0].Image
 		primaryURL = results[0].URL
+		primaryReplicas = store.EffectiveReplicas(results[0].Replicas)
+		primaryPorts = results[0].ReplicaPorts
+		primaryContainers = results[0].Containers
 	}
 
 	msg := "Multi-service deploy live"
@@ -157,37 +160,45 @@ func (d *Daemon) handleMultiDeploy(job *deployJob, srcDir string) error {
 		msg = "Multi-service deploy live at " + primaryURL
 	}
 	for _, r := range results {
-		vis := "private"
 		if r.Public {
-			vis = "public " + r.URL
-		}
-		if r.Public {
-			msg += fmt.Sprintf(" | %s=%s", r.Name, vis)
+			msg += fmt.Sprintf(" | %s=%s ×%d", r.Name, r.URL, store.EffectiveReplicas(r.Replicas))
 		} else {
-			msg += fmt.Sprintf(" | %s=private dns=%s:%d", r.Name, r.NetworkAlias, r.Port)
+			msg += fmt.Sprintf(" | %s=private dns=%s:%d ×%d", r.Name, r.NetworkAlias, r.Port, store.EffectiveReplicas(r.Replicas))
 		}
 	}
 
 	return d.report(job.ID, map[string]any{
-		"status":    "running",
-		"message":   msg,
-		"url":       primaryURL,
-		"image":     primaryImage,
-		"container": primaryContainer,
-		"hostPort":  primaryHostPort,
-		"services":  results,
+		"status":          "running",
+		"message":         msg,
+		"url":             primaryURL,
+		"image":           primaryImage,
+		"container":       primaryContainer,
+		"hostPort":        primaryHostPort,
+		"replicas":        primaryReplicas,
+		"replicaPorts":    primaryPorts,
+		"containers":      primaryContainers,
+		"services":        results,
+		"strategy":        strategy,
+		"replicasUpdated": primaryReplicas,
+		"replicasTotal":   primaryReplicas,
+		"step":            "complete",
 	})
 }
 
 func (d *Daemon) handleMultiRollback(job *deployJob) error {
 	slug := slugify(job.AppName)
+	if job.AppSlug != "" {
+		slug = slugify(job.AppSlug)
+	}
 	if err := ensureDockerNetwork(dockerNetwork); err != nil {
 		return err
 	}
 	domains := d.fetchCustomDomains(slug)
 	results := make([]store.AppService, 0, len(job.Services))
 	var primaryURL, primaryContainer, primaryImage string
-	var primaryHostPort int
+	var primaryHostPort, primaryReplicas int
+	var primaryPorts []int
+	var primaryContainers []string
 
 	action := "Rolling back"
 	doneMsg := "Rolled back"
@@ -195,9 +206,11 @@ func (d *Daemon) handleMultiRollback(job *deployJob) error {
 		action = "Restarting"
 		doneMsg = "Restarted"
 	}
+	strategy := jobStrategy(job)
 	_ = d.report(job.ID, map[string]any{
-		"status":  "starting",
-		"message": action + " multi-service app",
+		"status":   "starting",
+		"message":  action + " multi-service app (" + strategy + ")",
+		"strategy": strategy,
 	})
 
 	for _, svc := range job.Services {
@@ -208,80 +221,77 @@ func (d *Daemon) handleMultiRollback(job *deployJob) error {
 		if err := dockerPull(image); err != nil {
 			log.Printf("pull warning %s: %v", image, err)
 		}
-		containerName := fmt.Sprintf("baks-%s-%s", slug, svc.Name)
-		portKey := slug + "/" + svc.Name
-		hostPort := d.allocatePort(portKey)
-
-		env := map[string]string{}
-		for k, v := range job.Env {
-			env[k] = v
-		}
-		if _, ok := env["PORT"]; !ok {
-			env["PORT"] = fmt.Sprintf("%d", svc.Port)
-		}
-		for _, sibling := range job.Services {
-			key := strings.ToUpper(strings.ReplaceAll(sibling.Name, "-", "_")) + "_URL"
-			env[key] = fmt.Sprintf("http://%s:%d", sibling.Name, sibling.Port)
-		}
-
-		aliases := []string{svc.Name, svc.Name + "." + slug}
-		if err := dockerRun(runOpts{
-			Name:          containerName,
-			Slug:          slug,
-			Image:         image,
-			HostPort:      hostPort,
-			ContainerPort: svc.Port,
-			Env:           env,
-			HealthPath:    svc.HealthPath,
-			NetworkAlias:  aliases,
-			Service:       svc.Name,
-		}); err != nil {
-			return err
-		}
+		replicas := store.EffectiveReplicas(svc.Replicas)
 		health := svc.HealthPath
 		if health == "" {
 			health = "/health"
 		}
-		directURL := fmt.Sprintf("http://127.0.0.1:%d%s", hostPort, health)
-		if err := waitHealthy(containerName, 45*time.Second); err != nil {
-			if probeErr := httpProbe(directURL, 20*time.Second); probeErr != nil {
-				return fmt.Errorf("service %s: %v; probe: %v", svc.Name, err, probeErr)
-			}
+		var routeDomains []string
+		if svc.Primary {
+			routeDomains = domains
+		}
+		prevImg := svc.PreviousImage
+		if prevImg == "" {
+			prevImg = job.PreviousImage
+		}
+		result, err := d.reconcileReplicas(replicaPlan{
+			Slug:          slug,
+			Service:       svc.Name,
+			Image:         image,
+			PreviousImage: prevImg,
+			ContainerPort: svc.Port,
+			HealthPath:    health,
+			Env:           multiServiceEnv(job.Env, job.Services, svc),
+			Replicas:      replicas,
+			Public:        svc.Public,
+			Primary:       svc.Primary,
+			Domains:       routeDomains,
+			Strategy:      strategy,
+			BatchSize:     job.BatchSize,
+			DeployID:      job.ID,
+		})
+		if err != nil {
+			return err
 		}
 		out := svc
-		out.Container = containerName
-		out.HostPort = hostPort
+		out.Container = result.Containers[0]
+		out.Containers = result.Containers
+		out.HostPort = result.Ports[0]
+		out.ReplicaPorts = result.Ports
+		out.Replicas = replicas
 		out.NetworkAlias = svc.Name
 		out.Status = "running"
 		out.Image = image
 		if svc.Public {
-			routeSlug := publicRouteSlug(slug, svc)
-			var routeDomains []string
-			if svc.Primary {
-				routeDomains = domains
-			}
-			if err := d.proxy.SetRoute(routeSlug, hostPort, routeDomains); err != nil {
-				return err
-			}
-			out.URL = d.proxy.AppURL(routeSlug)
+			out.URL = d.proxy.AppURL(publicRouteSlug(slug, svc))
 		}
 		results = append(results, out)
 		if svc.Primary || (primaryContainer == "" && svc.Public) {
 			primaryURL = out.URL
-			primaryContainer = containerName
-			primaryHostPort = hostPort
+			primaryContainer = out.Container
+			primaryHostPort = out.HostPort
 			primaryImage = image
+			primaryReplicas = replicas
+			primaryPorts = result.Ports
+			primaryContainers = result.Containers
 		}
 	}
 
 	return d.report(job.ID, map[string]any{
-		"status":    "running",
-		"message":   doneMsg + " multi-service app — live at " + primaryURL,
-		"url":       primaryURL,
-		"image":     primaryImage,
-		"container": primaryContainer,
-		"hostPort":  primaryHostPort,
-		"services":  results,
+		"status":          "running",
+		"message":         doneMsg + " multi-service app — live at " + primaryURL,
+		"url":             primaryURL,
+		"image":           primaryImage,
+		"container":       primaryContainer,
+		"hostPort":        primaryHostPort,
+		"replicas":        primaryReplicas,
+		"replicaPorts":    primaryPorts,
+		"containers":      primaryContainers,
+		"services":        results,
+		"strategy":        strategy,
+		"replicasUpdated": primaryReplicas,
+		"replicasTotal":   primaryReplicas,
+		"step":            "complete",
 	})
 }
 
