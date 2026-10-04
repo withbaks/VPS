@@ -307,9 +307,10 @@ func (s *Server) handleLinkRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"app":        app,
-		"webhookURL": strings.TrimRight(s.GitHub.PublicURL, "/") + "/v1/webhooks/github",
-		"note":       "Repo linked. Deploy with baks deploy --name " + app.Slug + " (no --dir), or push to trigger the webhook.",
+		"app":           app,
+		"webhookURL":    strings.TrimRight(s.GitHub.PublicURL, "/") + "/v1/webhooks/github",
+		"webhookSecret": req.WebhookSecret,
+		"note":          "Repo linked. Store webhookSecret for GitHub; it is not shown again via list APIs. Deploy with baks deploy --name " + app.Slug + " (no --dir), or push to trigger the webhook.",
 	})
 }
 
@@ -471,7 +472,8 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		for i := range apps {
 			app := apps[i]
 			if !devMode {
-				if err := gh.VerifySignature(app.GitHubWebhookSecret, body, r.Header.Get("X-Hub-Signature-256")); err != nil {
+				secret := webhookSecretForApp(&app)
+				if err := gh.VerifySignature(secret, body, r.Header.Get("X-Hub-Signature-256")); err != nil {
 					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 					return
 				}
@@ -534,7 +536,7 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	for i := range parents {
 		parent := parents[i]
 		if !devMode {
-			if err := gh.VerifySignature(parent.GitHubWebhookSecret, body, r.Header.Get("X-Hub-Signature-256")); err != nil {
+			if err := gh.VerifySignature(webhookSecretForApp(&parent), body, r.Header.Get("X-Hub-Signature-256")); err != nil {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 				return
 			}
@@ -600,7 +602,7 @@ func (s *Server) handleGitHubPullRequestWebhook(w http.ResponseWriter, r *http.R
 	devMode := connOK && conn != nil && conn.Mode == "dev"
 	if !devMode {
 		for i := range parents {
-			if err := gh.VerifySignature(parents[i].GitHubWebhookSecret, body, r.Header.Get("X-Hub-Signature-256")); err != nil {
+			if err := gh.VerifySignature(webhookSecretForApp(&parents[i]), body, r.Header.Get("X-Hub-Signature-256")); err != nil {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 				return
 			}
@@ -733,6 +735,15 @@ func publicConnection(c *store.GitHubConnection) map[string]any {
 		"connectedAt": c.ConnectedAt,
 		"tokenSet":    c.TokenSet,
 	}
+}
+
+func webhookSecretForApp(app *store.App) string {
+	if app != nil {
+		if s := strings.TrimSpace(app.GitHubWebhookSecret); s != "" {
+			return s
+		}
+	}
+	return strings.TrimSpace(os.Getenv("BAKS_GITHUB_WEBHOOK_SECRET"))
 }
 
 func randomHex(n int) string {

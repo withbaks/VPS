@@ -12,14 +12,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cloudwithbaks/baks/internal/paths"
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
-const Version = "0.12.0-dev"
+const Version = "0.14.0"
 
 type Config struct {
 	APIURL       string
 	AgentID      string
+	AgentToken   string
 	WorkDir      string
 	Registry     string // 127.0.0.1:43125
 	ProxyPort    int
@@ -85,7 +87,7 @@ func Run(cfg Config) error {
 		cfg.AgentID = "agent_local"
 	}
 	if cfg.WorkDir == "" {
-		cfg.WorkDir = filepath.Join(os.TempDir(), "baks-agent")
+		cfg.WorkDir = paths.DefaultAgentHome()
 	}
 	if cfg.Registry == "" {
 		cfg.Registry = "127.0.0.1:43125"
@@ -280,7 +282,7 @@ func (d *Daemon) reconcileRoutesLoop() {
 }
 
 func (d *Daemon) reconcileRoutes() {
-	resp, err := d.client.Get(d.cfg.APIURL + "/v1/apps?previews=1")
+	resp, err := d.doJSON(http.MethodGet, "/v1/agent/apps?previews=1", nil)
 	if err != nil {
 		return
 	}
@@ -357,6 +359,28 @@ func (d *Daemon) reconcileRoutes() {
 	}
 }
 
+func (d *Daemon) authorize(req *http.Request) {
+	if d.cfg.AgentToken != "" {
+		req.Header.Set("Authorization", "Bearer "+d.cfg.AgentToken)
+	}
+}
+
+func (d *Daemon) doJSON(method, path string, body []byte) (*http.Response, error) {
+	var rdr io.Reader
+	if body != nil {
+		rdr = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, d.cfg.APIURL+path, rdr)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	d.authorize(req)
+	return d.client.Do(req)
+}
+
 func (d *Daemon) heartbeatLoop(hostname string) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
@@ -367,9 +391,7 @@ func (d *Daemon) heartbeatLoop(hostname string) {
 			"version":   Version,
 			"listenUrl": d.listenURL(),
 		})
-		req, _ := http.NewRequest(http.MethodPost, d.cfg.APIURL+"/v1/agent/heartbeat", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := d.client.Do(req)
+		resp, err := d.doJSON(http.MethodPost, "/v1/agent/heartbeat", body)
 		if err != nil {
 			log.Printf("heartbeat failed: %v", err)
 		} else {
@@ -380,7 +402,7 @@ func (d *Daemon) heartbeatLoop(hostname string) {
 }
 
 func (d *Daemon) nextJob() (*deployJob, error) {
-	resp, err := d.client.Get(d.cfg.APIURL + "/v1/agent/jobs/next")
+	resp, err := d.doJSON(http.MethodGet, "/v1/agent/jobs/next", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -404,12 +426,7 @@ func (d *Daemon) nextJob() (*deployJob, error) {
 
 func (d *Daemon) report(deployID string, payload map[string]any) error {
 	body, _ := json.Marshal(payload)
-	req, err := http.NewRequest(http.MethodPost, d.cfg.APIURL+"/v1/agent/deploys/"+deployID+"/events", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := d.client.Do(req)
+	resp, err := d.doJSON(http.MethodPost, "/v1/agent/deploys/"+deployID+"/events", body)
 	if err != nil {
 		return err
 	}
@@ -554,7 +571,7 @@ func (d *Daemon) handleRollback(job *deployJob) error {
 }
 
 func (d *Daemon) fetchCustomDomains(slug string) []string {
-	resp, err := d.client.Get(d.cfg.APIURL + "/v1/apps/" + slug)
+	resp, err := d.doJSON(http.MethodGet, "/v1/agent/apps/"+slug, nil)
 	if err != nil {
 		return nil
 	}

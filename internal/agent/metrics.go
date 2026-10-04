@@ -83,6 +83,7 @@ func (d *Daemon) collectAndReportMetrics() error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	d.authorize(req)
 	resp, err := d.client.Do(req)
 	if err != nil {
 		return err
@@ -95,7 +96,7 @@ func (d *Daemon) collectAndReportMetrics() error {
 }
 
 func (d *Daemon) listAppsForMetrics() ([]store.App, error) {
-	resp, err := d.client.Get(d.cfg.APIURL + "/v1/apps")
+	resp, err := d.doJSON(http.MethodGet, "/v1/agent/apps", nil)
 	if err != nil {
 		return nil, err
 	}

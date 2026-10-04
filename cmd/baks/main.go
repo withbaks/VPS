@@ -18,7 +18,7 @@ import (
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
-const version = "0.14.0-dev"
+const version = "0.14.0"
 
 func main() {
 	installAuthTransport()

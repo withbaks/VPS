@@ -568,7 +568,7 @@ ORDER BY created_at DESC
 	defer rows.Close()
 	var out []Addon
 	for rows.Next() {
-		a, err := scanAddon(rows)
+		a, err := s.scanAddon(rows)
 		if err != nil {
 			return nil, err
 		}

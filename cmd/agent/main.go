@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cloudwithbaks/baks/internal/agent"
+	"github.com/cloudwithbaks/baks/internal/paths"
 )
 
 func main() {
@@ -37,7 +39,8 @@ func main() {
 	cfg := agent.Config{
 		APIURL:       envOr("BAKS_API_URL", "http://127.0.0.1:43122"),
 		AgentID:      envOr("BAKS_AGENT_ID", "agent_local"),
-		WorkDir:      envOr("BAKS_AGENT_HOME", "/tmp/baks-agent"),
+		AgentToken:   strings.TrimSpace(os.Getenv("BAKS_AGENT_TOKEN")),
+		WorkDir:      envOr("BAKS_AGENT_HOME", paths.DefaultAgentHome()),
 		Registry:     envOr("BAKS_REGISTRY", "127.0.0.1:43125"),
 		ProxyPort:    proxyPort,
 		HTTPPort:     httpPort,
@@ -45,6 +48,10 @@ func main() {
 		TLSMode:      envOr("BAKS_TLS_MODE", "internal"),
 		ListenAddr:   envOr("BAKS_AGENT_ADDR", ":43123"),
 		PollInterval: 2 * time.Second,
+	}
+
+	if cfg.AgentToken == "" {
+		fmt.Fprintf(os.Stderr, "warning: BAKS_AGENT_TOKEN unset — control plane will reject agent calls (run baks init)\n")
 	}
 
 	if err := agent.Run(cfg); err != nil {
@@ -67,8 +74,9 @@ over a local HTTP port.
 
 Environment:
   BAKS_API_URL       Control plane URL (default http://127.0.0.1:43122)
+  BAKS_AGENT_TOKEN   Shared secret for /v1/agent/* (required; from baks init)
   BAKS_AGENT_ID      Agent id (default agent_local)
-  BAKS_AGENT_HOME    Work directory (default /tmp/baks-agent)
+  BAKS_AGENT_HOME    Work directory (default ~/.local/share/baks/agent)
   BAKS_AGENT_ADDR    Local log HTTP listen addr (default :43123)
   BAKS_REGISTRY      Local registry host:port (default 127.0.0.1:43125)
   BAKS_PROXY_PORT    Caddy HTTPS listen port (default 43180)

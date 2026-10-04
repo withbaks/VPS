@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cloudwithbaks/baks/internal/paths"
 	"github.com/cloudwithbaks/baks/internal/secretdata"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -113,7 +114,7 @@ func Open(databaseURL, dataDir string) (*Store, error) {
 		return nil, fmt.Errorf("DATABASE_URL / BAKS_DATABASE_URL is required")
 	}
 	if dataDir == "" {
-		dataDir = filepath.Join(os.TempDir(), "baks-api")
+		dataDir = paths.DefaultAPIDataDir()
 	}
 	if err := os.MkdirAll(filepath.Join(dataDir, "artifacts"), 0o755); err != nil {
 		return nil, err
@@ -1103,15 +1104,19 @@ FROM github_connection WHERE id = 'default'
 	if err != nil {
 		return nil, false
 	}
-	c.Token = token
-	c.TokenSet = token != "" || c.Mode == "dev"
+	c.Token = s.openField(token)
+	c.TokenSet = c.Token != "" || c.Mode == "dev"
 	c.Connected = true
 	return &c, true
 }
 
 func (s *Store) UpsertGitHubConnection(mode, login, token, avatarURL string) (*GitHubConnection, error) {
 	now := time.Now().UTC()
-	_, err := s.db.Exec(`
+	sealed, err := s.sealField(token)
+	if err != nil {
+		return nil, err
+	}
+	_, err = s.db.Exec(`
 INSERT INTO github_connection (id, mode, login, token, avatar_url, connected_at)
 VALUES ('default', $1, $2, $3, $4, $5)
 ON CONFLICT (id) DO UPDATE SET
@@ -1120,7 +1125,7 @@ ON CONFLICT (id) DO UPDATE SET
   token = EXCLUDED.token,
   avatar_url = EXCLUDED.avatar_url,
   connected_at = EXCLUDED.connected_at
-`, mode, login, token, avatarURL, now)
+`, mode, login, sealed, avatarURL, now)
 	if err != nil {
 		return nil, err
 	}

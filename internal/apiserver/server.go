@@ -16,7 +16,7 @@ import (
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
-const Version = "0.13.0-dev"
+const Version = "0.14.0"
 
 type Server struct {
 	Store      *store.Store
@@ -126,6 +126,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/agent/heartbeat", s.handleAgentHeartbeat)
 	mux.HandleFunc("GET /v1/agent/jobs/next", s.handleNextJob)
 	mux.HandleFunc("POST /v1/agent/deploys/{id}/events", s.handleDeployEvent)
+	mux.HandleFunc("GET /v1/agent/apps", s.handleAgentListApps)
+	mux.HandleFunc("GET /v1/agent/apps/{id}", s.handleAgentGetApp)
 	s.registerAuthRoutes(mux)
 	s.registerTeamRoutes(mux)
 	s.registerAddonRoutes(mux)
@@ -310,6 +312,38 @@ func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 		out = append(out, s.publicApp(a))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "teamId": auth.Team.ID, "team": auth.Team.Slug})
+}
+
+// handleAgentListApps returns all apps for VPS reconciliation (agent token required).
+func (s *Server) handleAgentListApps(w http.ResponseWriter, r *http.Request) {
+	_, _ = s.Store.ExpireDuePreviews()
+	includePreviews := r.URL.Query().Get("previews") == "1" || r.URL.Query().Get("previews") == "true"
+	apps, err := s.Store.ListApps()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	out := make([]*store.App, 0, len(apps))
+	for i := range apps {
+		a := &apps[i]
+		if a.Status == "destroyed" {
+			continue
+		}
+		if !includePreviews && a.Kind == "preview" {
+			continue
+		}
+		out = append(out, s.publicApp(a))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out})
+}
+
+func (s *Server) handleAgentGetApp(w http.ResponseWriter, r *http.Request) {
+	app, ok := s.resolveApp(r.PathValue("id"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "app not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.publicApp(app))
 }
 
 func (s *Server) resolveApp(id string) (*store.App, bool) {
@@ -968,11 +1002,46 @@ func slugify(name string) string {
 	return s
 }
 
+func corsAllowedOrigins() []string {
+	var out []string
+	if v := strings.TrimSpace(os.Getenv("BAKS_CORS_ORIGINS")); v != "" {
+		for _, p := range strings.Split(v, ",") {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	if dash := strings.TrimSpace(os.Getenv("BAKS_DASHBOARD_URL")); dash != "" {
+		out = append(out, strings.TrimRight(dash, "/"))
+	}
+	if len(out) == 0 {
+		out = []string{"http://127.0.0.1:43121", "http://localhost:43121"}
+	}
+	return out
+}
+
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		allowed := corsAllowedOrigins()
+		matched := ""
+		for _, a := range allowed {
+			if origin != "" && strings.EqualFold(origin, a) {
+				matched = origin
+				break
+			}
+		}
+		if matched != "" {
+			w.Header().Set("Access-Control-Allow-Origin", matched)
+			w.Header().Set("Vary", "Origin")
+		} else if origin == "" {
+			// Non-browser clients (CLI/agent): no CORS header needed.
+		} else if len(allowed) > 0 {
+			// Unmatched Origin: omit Allow-Origin so the browser blocks the call.
+		}
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, PUT, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Baks-Team")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

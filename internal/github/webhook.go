@@ -9,11 +9,11 @@ import (
 	"strings"
 )
 
-// VerifySignature checks X-Hub-Signature-256 when a secret is configured.
-// If secret is empty, verification is skipped (dev-friendly).
+// VerifySignature checks X-Hub-Signature-256. Empty secret is rejected
+// (callers may skip this function entirely for fixture/dev mode).
 func VerifySignature(secret string, body []byte, header string) error {
-	if secret == "" {
-		return nil
+	if strings.TrimSpace(secret) == "" {
+		return fmt.Errorf("webhook secret required")
 	}
 	header = strings.TrimSpace(header)
 	if !strings.HasPrefix(header, "sha256=") {

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -66,7 +65,7 @@ func (d *Daemon) reconcileAddons() {
 		log.Printf("addon network: %v", err)
 		return
 	}
-	resp, err := d.client.Get(d.cfg.APIURL + "/v1/agent/addons")
+	resp, err := d.doJSON(http.MethodGet, "/v1/agent/addons", nil)
 	if err != nil {
 		return
 	}
@@ -99,12 +98,7 @@ func (d *Daemon) reconcileAddons() {
 
 func (d *Daemon) reportAddon(id string, payload map[string]any) error {
 	body, _ := json.Marshal(payload)
-	req, err := http.NewRequest(http.MethodPost, d.cfg.APIURL+"/v1/agent/addons/"+id+"/events", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := d.client.Do(req)
+	resp, err := d.doJSON(http.MethodPost, "/v1/agent/addons/"+id+"/events", body)
 	if err != nil {
 		return err
 	}

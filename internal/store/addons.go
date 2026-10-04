@@ -303,13 +303,19 @@ func (s *Store) CreateAddon(name, addonType, teamID string) (*Addon, error) {
 		a.Message = "Queued — agent will start the demo OpenAI-compatible model stub on baks-net"
 	}
 
-	_, err = s.db.Exec(`
-INSERT INTO addons (id, name, slug, type, status, container, host_port, username, password, database_name, image, message, created_at, updated_at, team_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$14)
-`, a.ID, a.Name, a.Slug, a.Type, a.Status, a.Container, a.HostPort, a.Username, a.Password, a.Database, a.Image, a.Message, now, a.TeamID)
+	sealedPass, err := s.sealField(a.Password)
 	if err != nil {
 		return nil, err
 	}
+	_, err = s.db.Exec(`
+INSERT INTO addons (id, name, slug, type, status, container, host_port, username, password, database_name, image, message, created_at, updated_at, team_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$14)
+`, a.ID, a.Name, a.Slug, a.Type, a.Status, a.Container, a.HostPort, a.Username, sealedPass, a.Database, a.Image, a.Message, now, a.TeamID)
+	if err != nil {
+		return nil, err
+	}
+	a.PasswordSet = a.Password != ""
+	a.PasswordMask = maskSecret(a.Password)
 	return a, nil
 }
 
@@ -326,7 +332,7 @@ ORDER BY created_at DESC
 	defer rows.Close()
 	var out []Addon
 	for rows.Next() {
-		a, err := scanAddon(rows)
+		a, err := s.scanAddon(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -348,7 +354,7 @@ ORDER BY created_at ASC
 	defer rows.Close()
 	var out []Addon
 	for rows.Next() {
-		a, err := scanAddon(rows)
+		a, err := s.scanAddon(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -361,7 +367,7 @@ type addonScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanAddon(row addonScanner) (*Addon, error) {
+func (s *Store) scanAddon(row addonScanner) (*Addon, error) {
 	var a Addon
 	err := row.Scan(
 		&a.ID, &a.Name, &a.Slug, &a.Type, &a.Status, &a.Container, &a.HostPort,
@@ -370,6 +376,7 @@ func scanAddon(row addonScanner) (*Addon, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.Password = s.openField(a.Password)
 	a.PasswordSet = a.Password != ""
 	a.PasswordMask = maskSecret(a.Password)
 	a.EnvKey = DefaultEnvKey(a.Type)
@@ -377,7 +384,7 @@ func scanAddon(row addonScanner) (*Addon, error) {
 }
 
 func (s *Store) GetAddon(idOrSlug string) (*Addon, bool) {
-	a, err := scanAddon(s.db.QueryRow(`
+	a, err := s.scanAddon(s.db.QueryRow(`
 SELECT ` + addonCols + `
 FROM addons WHERE id = $1 OR slug = $1
 `, idOrSlug))
@@ -525,6 +532,7 @@ ORDER BY aa.created_at ASC
 		); err != nil {
 			return nil, err
 		}
+		a.Password = s.openField(a.Password)
 		a.PasswordSet = a.Password != ""
 		a.PasswordMask = maskSecret(a.Password)
 		a.EnvKey = att.EnvKey

@@ -12,6 +12,7 @@ function ShellWithAuth({ children }: { children: React.ReactNode }) {
     currentTeam,
     teams,
     handleSwitchTeam,
+    handleLogout,
     sessionReady,
     needsLogin,
     loginEmail,
@@ -81,6 +82,7 @@ function ShellWithAuth({ children }: { children: React.ReactNode }) {
       teamName={active?.name || currentTeam || undefined}
       teams={teams}
       onSwitchTeam={(slug) => void handleSwitchTeam(slug)}
+      onSignOut={handleLogout}
     >
       {children}
     </AppShell>

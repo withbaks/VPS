@@ -22,12 +22,14 @@ export function TopHeader({
   teamName,
   teams = [],
   onSwitchTeam,
+  onSignOut,
 }: {
   email?: string;
   team?: string;
   teamName?: string;
   teams?: TeamRecord[];
   onSwitchTeam?: (slug: string) => void;
+  onSignOut?: () => void;
 }) {
   const pathname = usePathname();
   const crumbs = breadcrumbsFor(pathname);
@@ -95,14 +97,25 @@ export function TopHeader({
           </DropdownMenuContent>
         </DropdownMenu>
 
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Notifications"
-          title="Notifications (stub)"
-        >
-          <BellIcon aria-hidden="true" />
-        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Notifications"
+              title="Notifications"
+            >
+              <BellIcon aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-56">
+            <DropdownMenuLabel>Notifications</DropdownMenuLabel>
+            <DropdownMenuItem disabled className="text-muted-foreground">
+              No notifications yet
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
         <Button
           variant="ghost"
           size="icon-sm"
@@ -135,13 +148,20 @@ export function TopHeader({
               </span>
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
+          <DropdownMenuContent align="end" className="min-w-52">
             <DropdownMenuLabel>Account</DropdownMenuLabel>
-            <DropdownMenuItem disabled>Profile (stub)</DropdownMenuItem>
+            <div className="px-2 py-1.5 text-xs text-muted-foreground">
+              <div className="truncate font-mono text-foreground">
+                {email || "not signed in"}
+              </div>
+              <div className="mt-0.5 truncate">
+                Team: {teamLabel}
+              </div>
+            </div>
+            <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
               <Link href="/teams">Teams</Link>
             </DropdownMenuItem>
-            <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={() =>
                 setTheme(resolvedTheme === "dark" ? "light" : "dark")
@@ -151,6 +171,14 @@ export function TopHeader({
                 ? "Switch to light theme"
                 : "Switch to dark theme"}
             </DropdownMenuItem>
+            {onSignOut ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={onSignOut}>
+                  Sign out
+                </DropdownMenuItem>
+              </>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

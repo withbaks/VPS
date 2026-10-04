@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/cloudwithbaks/baks/internal/apiserver"
+	"github.com/cloudwithbaks/baks/internal/paths"
 	"github.com/cloudwithbaks/baks/internal/secretdata"
 	"github.com/cloudwithbaks/baks/internal/store"
 )
@@ -23,7 +24,7 @@ func main() {
 		}
 	}
 	dbURL := envOr("BAKS_DATABASE_URL", envOr("DATABASE_URL", "postgres://baks:baks@127.0.0.1:43132/baks?sslmode=disable"))
-	dataDir := envOr("BAKS_DATA_DIR", "/tmp/baks-api")
+	dataDir := envOr("BAKS_DATA_DIR", paths.DefaultAPIDataDir())
 
 	st, err := store.Open(dbURL, dataDir)
 	if err != nil {

@@ -24,7 +24,7 @@ make bootstrap          # or: ./scripts/install.sh
 # HTTPS: https://hello.localhost:43180
 ```
 
-**Open without a cert scare.** Prefer the HTTP demo URL (`http://hello.localhost:43181`). App HTTPS uses Caddy's local CA (not Let's Encrypt): `curl -k https://hello.localhost:43180`, or trust `$BAKS_AGENT_HOME/caddy/data/caddy/pki/authorities/local/root.crt` (default agent home: `/tmp/baks-agent`). Dashboard: [http://127.0.0.1:43121](http://127.0.0.1:43121) - Sign in, then **Deploy app** for the hello example.
+**Open without a cert scare.** Prefer the HTTP demo URL (`http://hello.localhost:43181`). App HTTPS uses Caddy's local CA (not Let's Encrypt): `curl -k https://hello.localhost:43180`, or trust `$BAKS_AGENT_HOME/caddy/data/caddy/pki/authorities/local/root.crt` (default agent home: `~/.local/share/baks/agent`). Dashboard: [http://127.0.0.1:43121](http://127.0.0.1:43121) - Sign in, then **Deploy app** for the hello example.
 
 | Command | What it does |
 |---|---|
@@ -34,9 +34,9 @@ make bootstrap          # or: ./scripts/install.sh
 | `baks init --systemd` | Same prep, but writes unit files under `$BAKS_DATA_DIR/systemd` instead of starting dev processes |
 | `baks init --skip-web` | Skip the Next.js dashboard |
 
-Defaults written into the env file: API `:43122`, agent `:43123`, Postgres `127.0.0.1:43132`, Caddy HTTPS `:43180`, Caddy HTTP demo `:43181`, registry `127.0.0.1:43125`, dashboard `:43121`, `BAKS_TLS_MODE=internal`, data dirs under `/tmp/baks-api` and `/tmp/baks-agent`.
+Defaults written into the env file: API `:43122`, agent `:43123`, Postgres `127.0.0.1:43132`, Caddy HTTPS `:43180`, Caddy HTTP demo `:43181`, registry `127.0.0.1:43125`, dashboard `:43121`, `BAKS_TLS_MODE=internal`, `BAKS_AUTH_REQUIRED=true`, `BAKS_ALLOW_DEV_LOGIN=true`, generated `BAKS_AGENT_TOKEN` + `BAKS_GITHUB_WEBHOOK_SECRET`, data dirs under `~/.local/share/baks/{api,agent}` (or `$XDG_DATA_HOME/baks/...`).
 
-Logs/PIDs: `/tmp/baks-api/logs/*.log` and `/tmp/baks-api/run/*.pid`.
+Logs/PIDs: `$BAKS_DATA_DIR/logs/*.log` and `$BAKS_DATA_DIR/run/*.pid`.
 
 ## More capabilities
 
@@ -275,7 +275,7 @@ Dashboard: **Basic metrics** section on the selected app (CPU / memory sparkline
 
 ## Encrypted secrets
 
-App secrets are stored **encrypted at rest** in Postgres (`app_secrets.ciphertext`) with **AES-256-GCM**. Plain deploy `--env` stays separate; secrets win over plain env on the same key, then addon `DATABASE_URL` / `REDIS_URL` still win so managed addons are not broken.
+App secrets are stored **encrypted at rest** in Postgres (`app_secrets.ciphertext`) with **AES-256-GCM**. The same secrets box also seals **GitHub connection tokens** and **addon database passwords** (legacy plaintext rows are accepted on read and re-sealed on next write). Plain deploy `--env` stays separate; secrets win over plain env on the same key, then addon `DATABASE_URL` / `REDIS_URL` still win so managed addons are not broken.
 
 ```bash
 baks secret set --app hello GREETING='From encrypted secret'
@@ -295,7 +295,7 @@ Dashboard: **Encrypted secrets** section on the selected app (set / reveal / uns
 | Source | Behavior |
 |---|---|
 | `BAKS_SECRETS_KEY` env | Preferred. 32 raw bytes, 64-char hex, or standard/base64 of 32 bytes. |
-| `$BAKS_DATA_DIR/secrets.key` | Used when the env var is unset (default data dir `/tmp/baks-api`). |
+| `$BAKS_DATA_DIR/secrets.key` | Used when the env var is unset (default data dir `~/.local/share/baks/api`). |
 | Auto-generated | If neither exists, API writes a random base64 key to `secrets.key` (mode `0600`) and logs a warning. Fine for local/dev; **set a stable key before production**. |
 
 Generate a key:
@@ -379,7 +379,9 @@ baks team invite bob@example.com --role member
 Well-known local token for the seeded user: `baks_dev_token_local_default`  
 (`baks login --token baks_dev_token_local_default`)
 
-Set `BAKS_AUTH_REQUIRED=true` to reject unauthenticated API calls (agent + webhooks + health stay open).
+Authentication is **always required** for user API routes. Soft anonymous mode is removed (`BAKS_AUTH_REQUIRED=false` is ignored with a warning). Agent routes (`/v1/agent/*`) always require `BAKS_AGENT_TOKEN`.
+
+`POST /v1/auth/dev-login` is allowed from loopback, or when `BAKS_ALLOW_DEV_LOGIN=true` (written by `baks init` for laptop DX). On an exposed VPS set `BAKS_ALLOW_DEV_LOGIN=false` and mint tokens over an SSH tunnel to localhost, or use `POST /v1/auth/token-login` with an existing token.
 
 Dashboard: **Teams** - sign in, switch team, create team, invite members. Status phase is `teams`.
 
@@ -415,10 +417,10 @@ curl -s -H "Authorization: Bearer $(jq -r .token /tmp/baks-alice.json)" -H "X-Ba
 
 # Live HTTPS (internal CA)
 CA=$BAKS_AGENT_HOME/caddy/data/caddy/pki/authorities/local/root.crt
-# default BAKS_AGENT_HOME=/tmp/baks-agent
-curl --cacert "${CA:-/tmp/baks-agent/caddy/data/caddy/pki/authorities/local/root.crt}" \
+# default BAKS_AGENT_HOME=~/.local/share/baks/agent
+curl --cacert "${CA:-$HOME/.local/share/baks/agent/caddy/data/caddy/pki/authorities/local/root.crt}" \
   https://alice-app.localhost:43180/
-curl --cacert "${CA:-/tmp/baks-agent/caddy/data/caddy/pki/authorities/local/root.crt}" \
+curl --cacert "${CA:-$HOME/.local/share/baks/agent/caddy/data/caddy/pki/authorities/local/root.crt}" \
   https://bob-app.localhost:43180/
 
 # Invite
@@ -477,7 +479,7 @@ baks deploy --name hello --repo dev/hello --env GREETING='From git fixture'
 baks deploy --name hello
 ```
 
-Push-to-deploy webhook (signature verified when a secret is set):
+Push-to-deploy webhook (HMAC required outside fixture/dev GitHub mode):
 
 ```text
 POST http://127.0.0.1:43122/v1/webhooks/github
@@ -643,7 +645,7 @@ go run ./cmd/baks logs --name hello --tail 50
 | GitHub PAT connect | Real (calls `api.github.com`) |
 | GitHub OAuth | Real when client id/secret set; otherwise UI hides OAuth button |
 | Repo link + clone on agent | Real (`git clone` → BuildKit) |
-| Push webhook + HMAC verify | Real (`POST /v1/webhooks/github`) |
+| Push webhook + HMAC verify | Real (`POST /v1/webhooks/github`; secret required outside fixture/dev) |
 | Docker BuildKit build | Real |
 | Local registry push/pull | Real (HTTP, insecure-registry) |
 | Container run + `--restart unless-stopped` | Real |
@@ -685,17 +687,17 @@ make cli ARGS='deploy --name chat --dir examples/chat-demo'
 | Variable | Default | Used by |
 |---|---|---|
 | `BAKS_DATABASE_URL` / `DATABASE_URL` | `postgres://baks:baks@127.0.0.1:43132/baks?sslmode=disable` | API |
-| `BAKS_DATA_DIR` | `/tmp/baks-api` | API artifacts + fixture bare repos |
+| `BAKS_DATA_DIR` | `~/.local/share/baks/api` (`$XDG_DATA_HOME/baks/api`) | API artifacts + fixture bare repos |
 | `BAKS_API_ADDR` | `:43122` | API listen |
 | `BAKS_API_URL` | `http://127.0.0.1:43122` | CLI + agent + Next proxy |
 | `BAKS_PUBLIC_URL` | `http://127.0.0.1:43122` | Webhook URL advertised to clients |
-| `BAKS_DASHBOARD_URL` | `http://127.0.0.1:43121` | OAuth callback redirect target |
+| `BAKS_DASHBOARD_URL` | `http://127.0.0.1:43121` | OAuth callback redirect target + CORS allowlist |
 | `BAKS_GITHUB_CLIENT_ID` | _(empty)_ | GitHub OAuth app |
 | `BAKS_GITHUB_CLIENT_SECRET` | _(empty)_ | GitHub OAuth app |
 | `BAKS_GITHUB_REDIRECT_URL` | `http://127.0.0.1:43122/v1/github/oauth/callback` | OAuth callback |
-| `BAKS_GITHUB_WEBHOOK_SECRET` | _(empty)_ | Default webhook secret for new links |
+| `BAKS_GITHUB_WEBHOOK_SECRET` | _(generated by `baks init`)_ | Default webhook HMAC secret for new links |
 | `BAKS_FIXTURE_SRC` | `examples/hello` | Source tree for fixture bare repo |
-| `BAKS_AGENT_HOME` | `/tmp/baks-agent` | Agent work dir + Caddyfile + local CA |
+| `BAKS_AGENT_HOME` | `~/.local/share/baks/agent` | Agent work dir + Caddyfile + local CA |
 | `BAKS_AGENT_ADDR` | `:43123` | Agent log HTTP |
 | `BAKS_REGISTRY` | `127.0.0.1:43125` | Local registry |
 | `BAKS_PROXY_PORT` | `43180` | Caddy HTTPS |
@@ -703,7 +705,10 @@ make cli ARGS='deploy --name chat --dir examples/chat-demo'
 | `BAKS_BASE_DOMAIN` | `localhost` | App hostnames (`*.localhost`) |
 | `BAKS_TLS_MODE` | `internal` | `internal` \| `off` \| `acme` |
 | `BAKS_MODEL_STUB_DIR` | `examples/model-stub` (auto-discover) | Agent - build context for demo model image |
-| `BAKS_AUTH_REQUIRED` | `false` | API - when `true`, require Bearer token (agent/webhooks/health stay public) |
+| `BAKS_AGENT_TOKEN` | _(generated by `baks init`)_ | API + agent - shared secret for `/v1/agent/*` |
+| `BAKS_AUTH_REQUIRED` | always on (`false` ignored) | API - Bearer token required for user routes |
+| `BAKS_ALLOW_DEV_LOGIN` | `true` (from init; set `false` on exposed VPS) | API - allow non-loopback `dev-login` |
+| `BAKS_CORS_ORIGINS` | _(empty; falls back to dashboard URL)_ | API - comma-separated allowed browser origins |
 | `BAKS_API_TOKEN` | _(empty)_ | CLI - overrides `~/.config/baks/config.json` token |
 | `BAKS_TEAM` | _(empty)_ | CLI - overrides config team (`X-Baks-Team`) |
 | `BAKS_CONFIG` | `~/.config/baks/config.json` | CLI - config path |

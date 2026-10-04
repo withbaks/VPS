@@ -2,10 +2,14 @@ package apiserver
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
+	"log"
+	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/cloudwithbaks/baks/internal/store"
 )
@@ -20,11 +24,57 @@ type RequestAuth struct {
 	Role     string
 	TokenID  string
 	Explicit bool // true when Authorization header was provided
+	Agent    bool // true when authenticated via BAKS_AGENT_TOKEN
 }
 
+var softAuthWarnOnce sync.Once
+
 func (s *Server) authRequired() bool {
+	// Auth is always required. Soft mode is no longer supported.
 	v := strings.ToLower(strings.TrimSpace(os.Getenv("BAKS_AUTH_REQUIRED")))
+	if v == "0" || v == "false" || v == "no" {
+		softAuthWarnOnce.Do(func() {
+			log.Printf("warning: BAKS_AUTH_REQUIRED=%s is ignored; authentication is always required", v)
+		})
+	}
+	return true
+}
+
+func allowDevLogin() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("BAKS_ALLOW_DEV_LOGIN")))
 	return v == "1" || v == "true" || v == "yes"
+}
+
+func isLoopbackRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func canUseDevLogin(r *http.Request) bool {
+	return allowDevLogin() || isLoopbackRequest(r)
+}
+
+func agentTokenConfigured() string {
+	return strings.TrimSpace(os.Getenv("BAKS_AGENT_TOKEN"))
+}
+
+func isAgentPath(path string) bool {
+	return strings.HasPrefix(path, "/v1/agent/")
+}
+
+func validAgentToken(raw string) bool {
+	want := agentTokenConfigured()
+	if want == "" || raw == "" {
+		return false
+	}
+	if len(want) != len(raw) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(want), []byte(raw)) == 1
 }
 
 func authFrom(r *http.Request) *RequestAuth {
@@ -41,8 +91,6 @@ func isPublicPath(path string) bool {
 	case path == "/health":
 		return true
 	case path == "/v1/status":
-		return true
-	case strings.HasPrefix(path, "/v1/agent/"):
 		return true
 	case strings.HasPrefix(path, "/v1/webhooks/"):
 		return true
@@ -61,6 +109,22 @@ func (s *Server) withAuthMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+
+		// Agent routes require BAKS_AGENT_TOKEN (fail closed if unset).
+		if isAgentPath(r.URL.Path) {
+			raw := bearerToken(r)
+			if !validAgentToken(raw) {
+				msg := "agent authorization required - set BAKS_AGENT_TOKEN (baks init)"
+				if agentTokenConfigured() == "" {
+					msg = "agent authorization required - BAKS_AGENT_TOKEN is not configured on the API (re-run baks init)"
+				}
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": msg})
+				return
+			}
+			next.ServeHTTP(w, withAuth(r, &RequestAuth{Agent: true, Explicit: true}))
+			return
+		}
+
 		auth, err := s.resolveAuth(r)
 		if err != nil {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
@@ -71,27 +135,10 @@ func (s *Server) withAuthMiddleware(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if s.authRequired() {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{
-					"error": "authorization required — use Authorization: Bearer <token> (baks login)",
-				})
-				return
-			}
-			// Soft mode: anonymous requests map to the seeded local user/team.
-			u, ok := s.Store.GetUserByEmail(store.DefaultUserEmail)
-			if !ok {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "default user missing"})
-				return
-			}
-			t, ok := s.Store.GetTeam(store.DefaultTeamID)
-			if !ok {
-				t, ok = s.Store.GetTeam(store.DefaultTeamSlug)
-			}
-			if !ok {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "default team missing"})
-				return
-			}
-			auth = &RequestAuth{User: u, Team: t, Role: store.RoleOwner, Explicit: false}
+			writeJSON(w, http.StatusUnauthorized, map[string]string{
+				"error": "authorization required - use Authorization: Bearer <token> (baks login)",
+			})
+			return
 		}
 		next.ServeHTTP(w, withAuth(r, auth))
 	})
@@ -169,7 +216,7 @@ func errUnauthorized(msg string) error { return authError(msg) }
 func bearerToken(r *http.Request) string {
 	h := r.Header.Get("Authorization")
 	if h == "" {
-		return strings.TrimSpace(r.URL.Query().Get("token"))
+		return ""
 	}
 	parts := strings.SplitN(h, " ", 2)
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
@@ -241,6 +288,12 @@ func (s *Server) registerAuthRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) handleDevLogin(w http.ResponseWriter, r *http.Request) {
+	if !canUseDevLogin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "dev-login blocked - use loopback or set BAKS_ALLOW_DEV_LOGIN=true (not for exposed VPS)",
+		})
+		return
+	}
 	var req struct {
 		Email string `json:"email"`
 		Name  string `json:"name"`
@@ -277,7 +330,7 @@ func (s *Server) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 		"team":         team,
 		"teams":        teams,
 		"defaultToken": email == store.DefaultUserEmail,
-		"note":         "Dev login issues an API token. Pass Authorization: Bearer <token> and optional X-Baks-Team.",
+		"note":         "Dev login issues an API token. Pass Authorization: Bearer <token> and optional X-Baks-Team. Local-trust only, not SSO.",
 	})
 }
 
@@ -322,13 +375,13 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":       a.User,
-		"team":       a.Team,
-		"role":       a.Role,
-		"teams":      teams,
-		"explicit":   a.Explicit,
-		"authMode":   map[string]any{"required": s.authRequired()},
-		"tokenId":    a.TokenID,
+		"user":     a.User,
+		"team":     a.Team,
+		"role":     a.Role,
+		"teams":    teams,
+		"explicit": a.Explicit,
+		"authMode": map[string]any{"required": s.authRequired()},
+		"tokenId":  a.TokenID,
 	})
 }
 

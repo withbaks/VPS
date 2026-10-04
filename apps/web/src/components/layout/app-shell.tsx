@@ -16,6 +16,7 @@ export function AppShell({
   teamName,
   teams,
   onSwitchTeam,
+  onSignOut,
 }: {
   children: React.ReactNode;
   email?: string;
@@ -23,6 +24,7 @@ export function AppShell({
   teamName?: string;
   teams?: TeamRecord[];
   onSwitchTeam?: (slug: string) => void;
+  onSignOut?: () => void;
 }) {
   const [commandOpen, setCommandOpen] = React.useState(false);
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
@@ -82,6 +84,7 @@ export function AppShell({
               teamName={teamName}
               teams={teams}
               onSwitchTeam={onSwitchTeam}
+              onSignOut={onSignOut}
             />
             <main
               id="main-content"

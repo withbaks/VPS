@@ -138,8 +138,31 @@ func collectDoctorChecks() []doctorCheck {
 	out = append(out, checkInsecureRegistry()...)
 	out = append(out, checkPorts()...)
 	out = append(out, checkPostgres()...)
+	out = append(out, checkAgentToken()...)
 	out = append(out, checkAPIAndAgent()...)
 	return out
+}
+
+func checkAgentToken() []doctorCheck {
+	token := strings.TrimSpace(os.Getenv("BAKS_AGENT_TOKEN"))
+	if token == "" {
+		// Try common env file locations.
+		dataDir := envOr("BAKS_DATA_DIR", defaultAPIDataDir())
+		token = readEnvFileValue(filepath.Join(dataDir, "baks.env"), "BAKS_AGENT_TOKEN")
+	}
+	if token == "" {
+		return []doctorCheck{{
+			Name:   "agent token",
+			Level:  levelFail,
+			Detail: "BAKS_AGENT_TOKEN unset",
+			Hint:   "Run baks init to generate a shared agent token, then source the env file",
+		}}
+	}
+	return []doctorCheck{{
+		Name:   "agent token",
+		Level:  levelPass,
+		Detail: "BAKS_AGENT_TOKEN configured (" + strconv.Itoa(len(token)) + " chars)",
+	}}
 }
 
 func checkBinary(name, bin string, required bool, hint string) []doctorCheck {
@@ -503,7 +526,7 @@ func checkAPIAndAgent() []doctorCheck {
 		out = append(out, doctorCheck{
 			Name: "agent", Level: levelFail,
 			Detail: detail,
-			Hint:   "Start agent: baks init   (or: go run ./cmd/agent). Ensure BAKS_API_URL points at the API.",
+			Hint:   "Start agent: baks init   (or: go run ./cmd/agent). Ensure BAKS_API_URL and BAKS_AGENT_TOKEN match the API.",
 		})
 	}
 

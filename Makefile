@@ -1,4 +1,4 @@
-.PHONY: api web cli agent build tidy demo-deps postgres bootstrap doctor init
+.PHONY: api web cli agent build test tidy demo-deps postgres bootstrap doctor init
 
 postgres:
 	docker compose up -d postgres
@@ -14,6 +14,9 @@ cli:
 
 agent:
 	go run ./cmd/agent
+
+test:
+	go test ./...
 
 build:
 	mkdir -p bin

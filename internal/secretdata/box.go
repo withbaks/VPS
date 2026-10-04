@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/cloudwithbaks/baks/internal/paths"
 )
 
 const (
@@ -45,7 +47,7 @@ func Open(dataDir string) (*Box, error) {
 	}
 
 	if dataDir == "" {
-		dataDir = filepath.Join(os.TempDir(), "baks-api")
+		dataDir = paths.DefaultAPIDataDir()
 	}
 	path := filepath.Join(dataDir, keyFileName)
 	if b, err := os.ReadFile(path); err == nil {

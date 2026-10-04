@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/cloudwithbaks/baks/internal/paths"
 )
 
 const FixtureOwner = "dev"
@@ -16,7 +18,7 @@ const FixtureFullName = FixtureOwner + "/" + FixtureRepoName
 // when real GitHub credentials are unavailable. Source defaults to examples/hello.
 func EnsureFixtureRepo(dataDir, sourceDir string) (barePath string, err error) {
 	if dataDir == "" {
-		dataDir = filepath.Join(os.TempDir(), "baks-api")
+		dataDir = paths.DefaultAPIDataDir()
 	}
 	if sourceDir == "" {
 		sourceDir = FindHelloExample()
