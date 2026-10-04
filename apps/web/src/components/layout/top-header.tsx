@@ -63,7 +63,7 @@ export function TopHeader({
             <Button
               variant="outline"
               size="sm"
-              className="rounded-md max-w-52"
+              className="rounded-none max-w-52"
               aria-label={`Current team ${teamLabel}. Open team switcher`}
             >
               <UsersIcon aria-hidden="true" className="size-3.5 shrink-0" />
@@ -123,7 +123,7 @@ export function TopHeader({
             <Button
               variant="outline"
               size="sm"
-              className="rounded-md max-w-44"
+              className="rounded-none max-w-44"
               aria-label={
                 email
                   ? `Account menu for ${email}${team ? `, team ${team}` : ""}`

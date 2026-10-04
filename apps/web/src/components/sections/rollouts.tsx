@@ -3,6 +3,11 @@
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/layout/page-header";
 import { useDashboard } from "@/components/dashboard/provider";
+import {
+  StatusPill,
+  resolveStatusTone,
+} from "@/components/dashboard/status-pill";
+import { PercentMeter } from "@/components/dashboard/percent-meter";
 
 export function RolloutsSection() {
   const { deploys, state, hint, status } = useDashboard();
@@ -36,64 +41,61 @@ export function RolloutsSection() {
 
       {state === "ready" && deploys.length > 0 && (
         <ul className="space-y-3">
-          {deploys.slice(0, 12).map((deploy) => (
-            <li key={deploy.id} className="rounded-lg border border-border p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-xs text-muted-foreground">
-                  {deploy.kind === "rollback" ? "rollback · " : ""}
-                  {deploy.appName || deploy.id}
-                  {deploy.strategy ? ` · ${deploy.strategy}` : ""}
-                </span>
-                <Badge className="rounded-md capitalize">{deploy.status}</Badge>
-              </div>
-              {deploy.replicasTotal && deploy.replicasTotal > 0 ? (
-                <div className="mt-2">
-                  <div className="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
-                    <span>
-                      Rollout {deploy.replicasUpdated ?? 0}/{deploy.replicasTotal}
-                      {deploy.step ? ` - ${deploy.step}` : ""}
-                    </span>
-                    <span>
-                      {Math.min(
+          {deploys.slice(0, 12).map((deploy) => {
+            const pct =
+              deploy.replicasTotal && deploy.replicasTotal > 0
+                ? Math.min(
+                    100,
+                    Math.round(
+                      ((deploy.replicasUpdated ?? 0) / deploy.replicasTotal) *
                         100,
-                        Math.round(
-                          ((deploy.replicasUpdated ?? 0) / deploy.replicasTotal) *
-                            100,
-                        ),
-                      )}
-                      %
-                    </span>
-                  </div>
-                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-border">
-                    <div
-                      className="h-full rounded-full bg-primary transition-all duration-500"
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          Math.round(
-                            ((deploy.replicasUpdated ?? 0) /
-                              deploy.replicasTotal) *
-                              100,
-                          ),
-                        )}%`,
-                      }}
+                    ),
+                  )
+                : null;
+            const tone = resolveStatusTone(deploy.status);
+            const meterTone =
+              tone === "critical" || tone === "good" || tone === "warn"
+                ? tone
+                : "primary";
+            return (
+              <li key={deploy.id} className="rounded-lg border border-border p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {deploy.kind === "rollback" ? "rollback · " : ""}
+                    {deploy.appName || deploy.id}
+                    {deploy.strategy ? ` · ${deploy.strategy}` : ""}
+                  </span>
+                  <StatusPill status={deploy.status} />
+                </div>
+                {pct !== null ? (
+                  <div className="mt-3">
+                    <PercentMeter
+                      value={pct}
+                      label="Rollout"
+                      detail={`${deploy.replicasUpdated ?? 0}/${deploy.replicasTotal}${
+                        deploy.step ? ` - ${deploy.step}` : ""
+                      }`}
+                      tone={meterTone}
+                      size="sm"
                     />
                   </div>
-                </div>
-              ) : null}
-              <p className="mt-2 text-sm text-muted-foreground">{deploy.message}</p>
-              {deploy.url ? (
-                <a
-                  href={deploy.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-2 inline-block font-mono text-xs underline-offset-2 hover:underline"
-                >
-                  {deploy.url}
-                </a>
-              ) : null}
-            </li>
-          ))}
+                ) : null}
+                <p className="mt-2 text-sm text-muted-foreground">
+                  {deploy.message}
+                </p>
+                {deploy.url ? (
+                  <a
+                    href={deploy.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-2 inline-block font-mono text-xs underline-offset-2 hover:underline"
+                  >
+                    {deploy.url}
+                  </a>
+                ) : null}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

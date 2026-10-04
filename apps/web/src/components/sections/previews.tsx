@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useDashboard } from "@/components/dashboard/provider";
@@ -10,13 +11,29 @@ export function PreviewsSection() {
     previews, policy, status, previewBusy, onDestroyPreview,
   } = useDashboard();
 
+  const branches = (
+    policy?.productionBranches ??
+    status?.previews?.productionBranches ??
+    ["main"]
+  ).join(", ");
+
   return (
     <div className="animate-rise space-y-4">
       <PageHeader
         title="Previews"
         description="Ephemeral URLs for PRs and baks deploy --preview. Production branches stay untouched."
       />
-          <div className="mb-4 flex justify-end"><Badge variant="outline" className="w-fit rounded-md font-mono text-[11px]">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <p className="font-mono text-[11px] text-muted-foreground">
+              Production branches: {branches}.{" "}
+              <Link
+                href="/policy"
+                className="text-avni underline-offset-2 hover:underline"
+              >
+                Policy rules
+              </Link>
+            </p>
+            <Badge variant="outline" className="w-fit rounded-md font-mono text-[11px]">
               {previews.length} active
             </Badge>
           </div>
@@ -41,14 +58,14 @@ export function PreviewsSection() {
                       <span className="font-mono text-sm text-foreground">{p.slug}</span>
                       <Badge
                         variant="secondary"
-                        className="rounded-md font-mono text-[10px]"
+                        className="rounded-none font-mono text-[10px]"
                       >
                         {p.status}
                       </Badge>
                       {p.previewKey ? (
                         <Badge
                           variant="outline"
-                          className="rounded-md font-mono text-[10px]"
+                          className="rounded-none font-mono text-[10px]"
                         >
                           {p.previewKey}
                         </Badge>
@@ -70,7 +87,7 @@ export function PreviewsSection() {
                       <Button
                         variant="outline"
                         size="sm"
-                        className="rounded-md font-mono text-xs"
+                        className="rounded-none font-mono text-xs"
                         onClick={() => window.open(p.url, "_blank", "noopener")}
                       >
                         Open
@@ -79,7 +96,7 @@ export function PreviewsSection() {
                     <Button
                       variant="outline"
                       size="sm"
-                      className="rounded-md text-xs text-foreground"
+                      className="rounded-none text-xs text-foreground"
                       disabled={previewBusy || p.status === "destroying"}
                       onClick={() => void onDestroyPreview(p.slug)}
                     >

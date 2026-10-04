@@ -24,10 +24,10 @@ export function AddonsSection() {
                 value={addonName}
                 onChange={(e) => setAddonName(e.target.value)}
                 placeholder="addon name"
-                className="w-36 rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/30 focus:ring-2"
+                className="w-36 rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px]"
               />
               <Button
-                className="rounded-md bg-primary text-primary-foreground hover:bg-primary/90"
+                className="rounded-none bg-primary text-primary-foreground hover:bg-primary/90"
                 disabled={addonBusy}
                 onClick={() => void onCreateAddon("postgres")}
               >
@@ -35,7 +35,7 @@ export function AddonsSection() {
               </Button>
               <Button
                 variant="outline"
-                className="rounded-md"
+                className="rounded-none"
                 disabled={addonBusy}
                 onClick={() => void onCreateAddon("redis")}
               >
@@ -90,7 +90,7 @@ export function AddonsSection() {
                     <div className="flex flex-wrap gap-2">
                       <Button
                         variant="outline"
-                        className="rounded-md"
+                        className="rounded-none"
                         disabled={addonBusy}
                         onClick={() => void onReveal(addon.slug)}
                       >
@@ -98,7 +98,7 @@ export function AddonsSection() {
                       </Button>
                       <Button
                         variant="outline"
-                        className="rounded-md text-destructive"
+                        className="rounded-none text-destructive"
                         disabled={addonBusy}
                         onClick={() => void onDestroyAddon(addon.slug)}
                       >
@@ -120,7 +120,7 @@ export function AddonsSection() {
                 value={attachAddonSlug}
                 onChange={(e) => setAttachAddonSlug(e.target.value)}
                 disabled={!selectedApp || addons.length === 0}
-                className="rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/30 focus:ring-2 sm:min-w-[12rem]"
+                className="rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px] sm:min-w-[12rem]"
               >
                 {addons.length === 0 ? (
                   <option value="">No addons</option>
@@ -133,7 +133,7 @@ export function AddonsSection() {
                 )}
               </select>
               <Button
-                className="rounded-md bg-primary text-primary-foreground hover:bg-primary/90"
+                className="rounded-none bg-primary text-primary-foreground hover:bg-primary/90"
                 disabled={!selectedApp || !attachAddonSlug || addonBusy}
                 onClick={() => void onAttachAddon()}
               >
@@ -153,7 +153,7 @@ export function AddonsSection() {
                     </span>
                     <Button
                       variant="outline"
-                      className="rounded-md h-8 px-2 text-xs"
+                      className="rounded-none h-8 px-2 text-xs"
                       disabled={addonBusy}
                       onClick={() =>
                         void onDetachAddon(

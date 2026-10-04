@@ -21,6 +21,9 @@ import {
   preferredOpenURL,
   type DeployRecord,
 } from "@/lib/api";
+import { CheckCircle2 } from "lucide-react";
+import { StatusPill } from "@/components/dashboard/status-pill";
+import { PercentMeter } from "@/components/dashboard/percent-meter";
 
 const PROGRESS_STEPS = ["queued", "building", "running"] as const;
 
@@ -171,6 +174,15 @@ export function DeployWizard({
 
   const step = deploy ? progressIndex(deploy.status) : 0;
   const openPrimary = httpUrl || preferredOpenURL({ httpUrl, url }) || url;
+  const overallPercent =
+    phase === "done"
+      ? 100
+      : Math.min(
+          100,
+          Math.round(((Math.max(step, 0) + (phase === "progress" ? 0.35 : 0)) /
+            PROGRESS_STEPS.length) *
+            100),
+        );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -208,7 +220,7 @@ export function DeployWizard({
                   type="button"
                   size="sm"
                   variant="outline"
-                  className="mt-2 rounded-md"
+                  className="mt-2 rounded-none"
                   onClick={() => copyText(HAPPY_PATH_DEPLOY)}
                 >
                   Copy CLI deploy
@@ -246,28 +258,29 @@ export function DeployWizard({
                 onChange={(e) => setEnvText(e.target.value)}
                 rows={3}
                 placeholder={"GREETING=shipped from dashboard"}
-                className="flex w-full rounded-md border border-input bg-card px-3 py-2 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+                className="flex w-full rounded-none border border-input bg-card px-3 py-2 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
               />
             </div>
 
             {error ? (
-              <p className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-                {error}
-              </p>
+              <div className="space-y-2 rounded-md border border-status-critical/40 bg-status-critical/40 px-3 py-2">
+                <StatusPill status="failed" label="failed" />
+                <p className="text-sm text-status-critical-fg">{error}</p>
+              </div>
             ) : null}
 
             <div className="flex flex-wrap justify-end gap-2 pt-1">
               <Button
                 type="button"
                 variant="outline"
-                className="rounded-md"
+                className="rounded-none"
                 onClick={() => onOpenChange(false)}
               >
                 Cancel
               </Button>
               <Button
                 type="button"
-                className="rounded-md"
+                className="rounded-none"
                 disabled={disabled || busy || !appName.trim()}
                 onClick={() => void onDeploy()}
               >
@@ -279,28 +292,68 @@ export function DeployWizard({
 
         {phase === "progress" || phase === "done" ? (
           <div className="space-y-4">
+            <PercentMeter
+              value={overallPercent}
+              label="Deploy progress"
+              detail={
+                deploy?.status
+                  ? `step ${Math.min(step + 1, PROGRESS_STEPS.length)} of ${PROGRESS_STEPS.length}`
+                  : "starting"
+              }
+              tone={phase === "done" ? "good" : "warn"}
+            />
+
             <ol className="space-y-2" aria-label="Deploy progress">
               {PROGRESS_STEPS.map((label, i) => {
                 const active = step === i && phase === "progress";
                 const done = step > i || phase === "done";
+                const pillStatus = done
+                  ? "done"
+                  : active
+                    ? label
+                    : "queued";
                 return (
                   <li
                     key={label}
-                    className={`flex items-center gap-3 rounded-md px-3 py-2 text-sm ${
+                    className={`flex items-center gap-3 rounded-none px-3 py-2 text-sm ${
                       done
-                        ? "bg-secondary text-foreground"
+                        ? "bg-status-good/60 text-foreground"
                         : active
                           ? "border border-border bg-muted text-foreground"
                           : "text-muted-foreground"
                     }`}
                   >
-                    <span className="font-mono text-[11px] uppercase tracking-wide">
-                      {done ? "done" : active ? "now" : "next"}
-                    </span>
+                    {done ? (
+                      <CheckCircle2
+                        className="size-4 shrink-0 text-status-good-fg motion-safe:animate-check-pop"
+                        aria-hidden
+                      />
+                    ) : (
+                      <span className="inline-flex size-4 shrink-0" aria-hidden />
+                    )}
                     <span className="capitalize">{label}</span>
-                    {label === "running" && phase === "done" ? (
-                      <span className="ml-auto font-mono text-[11px]">live</span>
-                    ) : null}
+                    <span className="ml-auto">
+                      <StatusPill
+                        status={pillStatus}
+                        label={
+                          done
+                            ? label === "running" && phase === "done"
+                              ? "live"
+                              : "done"
+                            : active
+                              ? "now"
+                              : "next"
+                        }
+                        tone={
+                          done
+                            ? "good"
+                            : active
+                              ? "warn"
+                              : "neutral"
+                        }
+                        spinning={active}
+                      />
+                    </span>
                   </li>
                 );
               })}
@@ -313,11 +366,14 @@ export function DeployWizard({
             ) : null}
 
             {phase === "done" && openPrimary ? (
-              <div className="space-y-3 rounded-lg border border-border bg-muted/50 p-4">
-                <p className="text-base font-medium text-foreground">
-                  App is live
-                </p>
-                <Button asChild size="lg" className="w-full rounded-md">
+              <div className="space-y-3 rounded-lg border border-status-good/50 bg-status-good/40 p-4">
+                <div className="flex items-center gap-2">
+                  <StatusPill status="live" label="live" />
+                  <p className="text-base font-medium text-foreground">
+                    App is live
+                  </p>
+                </div>
+                <Button asChild size="lg" className="w-full rounded-none">
                   <a href={openPrimary} target="_blank" rel="noreferrer">
                     Open URL
                   </a>
@@ -327,7 +383,7 @@ export function DeployWizard({
                 </p>
                 {httpUrl && url && httpUrl !== url ? (
                   <div className="space-y-2 border-t border-border pt-3">
-                    <Button asChild size="sm" variant="outline" className="rounded-md">
+                    <Button asChild size="sm" variant="outline" className="rounded-none">
                       <a href={url} target="_blank" rel="noreferrer">
                         Open HTTPS
                       </a>
@@ -342,7 +398,7 @@ export function DeployWizard({
                       type="button"
                       size="sm"
                       variant="ghost"
-                      className="rounded-md"
+                      className="rounded-none"
                       onClick={() => copyText(trustTip)}
                     >
                       Copy TLS tip
@@ -365,7 +421,7 @@ export function DeployWizard({
               <Button
                 type="button"
                 variant="outline"
-                className="rounded-md"
+                className="rounded-none"
                 onClick={() => onOpenChange(false)}
               >
                 {phase === "done" ? "Close" : "Hide"}

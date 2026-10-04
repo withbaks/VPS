@@ -24,10 +24,10 @@ export function ModelsSection() {
                 value={modelName}
                 onChange={(e) => setModelName(e.target.value)}
                 placeholder="model name"
-                className="w-36 rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/30 focus:ring-2"
+                className="w-36 rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px]"
               />
               <Button
-                className="rounded-md bg-primary text-primary-foreground hover:bg-primary/90"
+                className="rounded-none bg-primary text-primary-foreground hover:bg-primary/90"
                 disabled={modelBusy}
                 onClick={() => void onCreateModel()}
               >
@@ -53,12 +53,12 @@ export function ModelsSection() {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="font-medium text-foreground">{model.name}</p>
-                      <Badge variant="outline" className="rounded-md border-avni/30 text-avni">
+                      <Badge variant="outline" className="rounded-md border-foreground/15 text-foreground">
                         model
                       </Badge>
                       <Badge className="rounded-md capitalize">{model.status}</Badge>
                       {model.demo ? (
-                        <Badge variant="outline" className="rounded-md border-avni/30 text-avni">
+                        <Badge variant="outline" className="rounded-md border-foreground/15 text-foreground">
                           demo stub
                         </Badge>
                       ) : null}
@@ -83,7 +83,7 @@ export function ModelsSection() {
                   <div className="flex flex-wrap gap-2">
                     <Button
                       variant="outline"
-                      className="rounded-md text-destructive"
+                      className="rounded-none text-destructive"
                       disabled={modelBusy}
                       onClick={() => void onStopModel(model.slug)}
                     >
@@ -104,7 +104,7 @@ export function ModelsSection() {
                 value={attachModelSlug}
                 onChange={(e) => setAttachModelSlug(e.target.value)}
                 disabled={!selectedApp || models.length === 0}
-                className="rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/30 focus:ring-2 sm:min-w-[12rem]"
+                className="rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px] sm:min-w-[12rem]"
               >
                 {models.length === 0 ? (
                   <option value="">No models</option>
@@ -117,7 +117,7 @@ export function ModelsSection() {
                 )}
               </select>
               <Button
-                className="rounded-md bg-primary text-primary-foreground hover:bg-primary/90"
+                className="rounded-none bg-primary text-primary-foreground hover:bg-primary/90"
                 disabled={!selectedApp || !attachModelSlug || modelBusy}
                 onClick={() => void onAttachModel()}
               >
@@ -137,7 +137,7 @@ export function ModelsSection() {
                     </span>
                     <Button
                       variant="outline"
-                      className="rounded-md h-8 px-2 text-xs"
+                      className="rounded-none h-8 px-2 text-xs"
                       disabled={modelBusy}
                       onClick={() =>
                         void onDetachModel(

@@ -35,14 +35,14 @@ export function ScaleSection() {
               max={status?.scaling?.maxReplicas ?? 16}
               value={scaleInput}
               onChange={(e) => setScaleInput(e.target.value)}
-              className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/30 focus:ring-2 sm:w-28"
+              className="w-full rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px] sm:w-28"
               aria-label="Replica count"
             />
             {selectedApp?.services && selectedApp.services.length > 0 ? (
               <select
                 value={scaleService}
                 onChange={(e) => setScaleService(e.target.value)}
-                className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/30 focus:ring-2 sm:w-40"
+                className="w-full rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px] sm:w-40"
               >
                 {selectedApp.services.map((svc) => (
                   <option key={svc.name} value={svc.name}>
@@ -53,7 +53,7 @@ export function ScaleSection() {
               </select>
             ) : null}
             <Button
-              className="rounded-md bg-primary text-primary-foreground hover:bg-primary/90"
+              className="rounded-none bg-primary text-primary-foreground hover:bg-primary/90"
               disabled={!selectedApp || scaleBusy || !agentConnected}
               onClick={() => void onScale()}
             >

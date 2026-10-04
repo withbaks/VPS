@@ -73,7 +73,7 @@ export function AppShell({
         <div className="flex min-h-0 flex-1 flex-col p-3 sm:p-4 md:p-5">
           <div
             className={cn(
-              "flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground",
+              "flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card text-card-foreground ring-1 ring-foreground/10",
             )}
           >
             <TopHeader

@@ -25,23 +25,21 @@ export type NavItem = {
 export type NavGroup = {
   title: string;
   items: NavItem[];
+  /** When true, group starts collapsed in the sidebar */
+  collapsible?: boolean;
+  defaultOpen?: boolean;
 };
 
 export const navGroups: NavGroup[] = [
   {
-    title: "Overview",
+    title: "Primary",
     items: [
       {
-        title: "Dashboard",
+        title: "Overview",
         href: "/",
         icon: LayoutDashboard,
         description: "Platform status and apps summary",
       },
-    ],
-  },
-  {
-    title: "Apps",
-    items: [
       {
         title: "Apps",
         href: "/apps",
@@ -61,21 +59,29 @@ export const navGroups: NavGroup[] = [
         description: "CPU, memory, and restarts",
       },
       {
-        title: "Scale",
-        href: "/scale",
-        icon: Scaling,
-        description: "Horizontal replicas on this host",
+        title: "Addons",
+        href: "/addons",
+        icon: Database,
+        description: "Postgres and Redis sidecars",
       },
       {
-        title: "Rollouts",
-        href: "/rollouts",
-        icon: RefreshCw,
-        description: "Rolling deploy progress",
+        title: "Secrets",
+        href: "/secrets",
+        icon: KeyRound,
+        description: "Encrypted app secrets",
+      },
+      {
+        title: "Teams",
+        href: "/teams",
+        icon: Users,
+        description: "Members, roles, and invites",
       },
     ],
   },
   {
-    title: "Platform",
+    title: "Advanced",
+    collapsible: true,
+    defaultOpen: false,
     items: [
       {
         title: "GitHub",
@@ -90,27 +96,16 @@ export const navGroups: NavGroup[] = [
         description: "Ephemeral PR preview apps",
       },
       {
-        title: "Policy",
-        href: "/policy",
-        icon: Shield,
-        description: "Production branch and preview rules",
-      },
-    ],
-  },
-  {
-    title: "Data",
-    items: [
-      {
-        title: "Addons",
-        href: "/addons",
-        icon: Database,
-        description: "Postgres and Redis sidecars",
+        title: "Scale",
+        href: "/scale",
+        icon: Scaling,
+        description: "Horizontal replicas on this host",
       },
       {
-        title: "Secrets",
-        href: "/secrets",
-        icon: KeyRound,
-        description: "Encrypted app secrets",
+        title: "Rollouts",
+        href: "/rollouts",
+        icon: RefreshCw,
+        description: "Rolling deploy progress",
       },
       {
         title: "Models",
@@ -118,16 +113,11 @@ export const navGroups: NavGroup[] = [
         icon: Sparkles,
         description: "Open-source model hosting",
       },
-    ],
-  },
-  {
-    title: "Team",
-    items: [
       {
-        title: "Teams",
-        href: "/teams",
-        icon: Users,
-        description: "Members, roles, and invites",
+        title: "Policy",
+        href: "/policy",
+        icon: Shield,
+        description: "Production branch and preview rules",
       },
     ],
   },
@@ -150,10 +140,10 @@ export function findNavItem(pathname: string): NavItem | undefined {
 export function breadcrumbsFor(pathname: string): { title: string; href?: string }[] {
   const item = findNavItem(pathname);
   if (!item) {
-    return [{ title: "Dashboard", href: "/" }];
+    return [{ title: "Overview", href: "/" }];
   }
   const group = navGroups.find((g) => g.items.some((i) => i.href === item.href));
-  if (!group || group.title === "Overview") {
+  if (!group || group.title === "Primary") {
     return [{ title: item.title }];
   }
   return [{ title: group.title }, { title: item.title }];

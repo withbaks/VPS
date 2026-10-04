@@ -31,7 +31,7 @@ export function GithubSection() {
 
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <Button
-              className="rounded-md bg-primary text-primary-foreground hover:bg-primary/90"
+              className="rounded-none bg-primary text-primary-foreground hover:bg-primary/90"
               disabled={githubBusy}
               onClick={() => void onConnectDev()}
             >
@@ -40,7 +40,7 @@ export function GithubSection() {
             {github?.oauthConfigured ? (
               <Button
                 variant="outline"
-                className="rounded-md"
+                className="rounded-none"
                 onClick={() => {
                   window.location.href = githubOAuthStartURL();
                 }}
@@ -51,7 +51,7 @@ export function GithubSection() {
             {github?.connected ? (
               <Button
                 variant="outline"
-                className="rounded-md"
+                className="rounded-none"
                 disabled={githubBusy}
                 onClick={() => void onDisconnectGitHub()}
               >
@@ -67,11 +67,11 @@ export function GithubSection() {
               onChange={(e) => setPatInput(e.target.value)}
               placeholder="ghp_… personal access token"
               disabled={githubBusy}
-              className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/30 focus:ring-2 sm:max-w-md"
+              className="w-full rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px] sm:max-w-md"
             />
             <Button
               variant="outline"
-              className="rounded-md"
+              className="rounded-none"
               disabled={githubBusy || !patInput.trim()}
               onClick={() => void onConnectPAT()}
             >
@@ -90,7 +90,7 @@ export function GithubSection() {
                     const found = repos.find((r) => r.full_name === e.target.value);
                     if (found?.default_branch) setLinkBranch(found.default_branch);
                   }}
-                  className="rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/30 focus:ring-2"
+                  className="rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px]"
                 >
                   {repos.length === 0 ? (
                     <option value="">No repos</option>
@@ -108,17 +108,17 @@ export function GithubSection() {
                   value={linkBranch}
                   onChange={(e) => setLinkBranch(e.target.value)}
                   placeholder="branch"
-                  className="rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/30 focus:ring-2"
+                  className="rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px]"
                 />
                 <input
                   type="text"
                   value={linkAppName}
                   onChange={(e) => setLinkAppName(e.target.value)}
                   placeholder="app name"
-                  className="rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/30 focus:ring-2"
+                  className="rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px]"
                 />
                 <Button
-                  className="rounded-md bg-primary text-primary-foreground hover:bg-primary/90"
+                  className="rounded-none bg-primary text-primary-foreground hover:bg-primary/90"
                   disabled={deployBusy || !linkRepo}
                   onClick={() => void onLinkAndDeploy()}
                 >

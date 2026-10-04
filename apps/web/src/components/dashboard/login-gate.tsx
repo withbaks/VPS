@@ -28,10 +28,10 @@ export function LoginGate({
   return (
     <div className="flex min-h-screen items-center justify-center bg-canvas px-4 py-10 text-foreground">
       <main
-        className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-sm sm:p-8"
+        className="w-full max-w-md rounded-xl bg-card p-6 ring-1 ring-foreground/10 sm:p-8"
         aria-labelledby="login-gate-title"
       >
-        <p className="font-mono text-[11px] uppercase tracking-wide text-muted-foreground">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
           Cloud with Baks
         </p>
         <h1
@@ -53,7 +53,7 @@ export function LoginGate({
             </p>
             <Button
               type="button"
-              className="mt-3 w-full rounded-md"
+              className="mt-3 w-full rounded-none"
               disabled={busy}
               onClick={onContinueAsStored}
             >
@@ -108,7 +108,7 @@ export function LoginGate({
 
           {error ? (
             <p
-              className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+              className="rounded-none border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive"
               role="alert"
             >
               {error}
@@ -117,7 +117,7 @@ export function LoginGate({
 
           <Button
             type="submit"
-            className="w-full rounded-md"
+            className="w-full rounded-none"
             disabled={busy || !email.trim() || !name.trim()}
           >
             {busy ? "Signing in..." : "Sign in"}

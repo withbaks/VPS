@@ -25,17 +25,17 @@ export function SecretsSection() {
               value={secretKey}
               onChange={(e) => setSecretKey(e.target.value)}
               placeholder="KEY"
-              className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/30 focus:ring-2 sm:w-40"
+              className="w-full rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px] sm:w-40"
             />
             <input
               type="password"
               value={secretValue}
               onChange={(e) => setSecretValue(e.target.value)}
               placeholder="value"
-              className="w-full flex-1 rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/30 focus:ring-2"
+              className="w-full flex-1 rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px]"
             />
             <Button
-              className="rounded-md bg-primary text-primary-foreground hover:bg-primary/90"
+              className="rounded-none bg-primary text-primary-foreground hover:bg-primary/90"
               disabled={!selectedApp || !secretKey.trim() || !secretValue || secretBusy}
               onClick={() => void onSetSecret()}
             >
@@ -75,7 +75,7 @@ export function SecretsSection() {
                   <div className="flex flex-wrap gap-2">
                     <Button
                       variant="outline"
-                      className="rounded-md"
+                      className="rounded-none"
                       disabled={secretBusy}
                       onClick={() => void onRevealSecret(sec.key)}
                     >
@@ -83,7 +83,7 @@ export function SecretsSection() {
                     </Button>
                     <Button
                       variant="outline"
-                      className="rounded-md text-destructive"
+                      className="rounded-none text-destructive"
                       disabled={secretBusy}
                       onClick={() => void onUnsetSecret(sec.key)}
                     >

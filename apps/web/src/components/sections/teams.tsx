@@ -32,28 +32,28 @@ export function TeamsSection() {
                 <input
                   value={loginEmail}
                   onChange={(e) => setLoginEmail(e.target.value)}
-                  className="min-w-[12rem] flex-1 rounded-md border border-border bg-background px-3 py-2 font-mono text-sm"
+                  className="min-w-[12rem] flex-1 rounded-none border border-border bg-background px-3 py-2 font-mono text-sm"
                   placeholder="you@example.com"
                   aria-label="Email"
                 />
                 <input
                   value={loginName}
                   onChange={(e) => setLoginName(e.target.value)}
-                  className="min-w-[8rem] flex-1 rounded-md border border-border bg-background px-3 py-2 font-mono text-sm"
+                  className="min-w-[8rem] flex-1 rounded-none border border-border bg-background px-3 py-2 font-mono text-sm"
                   placeholder="You"
                   aria-label="Name"
                 />
                 <Button
                   disabled={teamBusy || !loginEmail.trim() || !loginName.trim()}
                   onClick={() => void handleDevLogin()}
-                  className="rounded-md"
+                  className="rounded-none"
                 >
                   {teamBusy ? "..." : "Sign in"}
                 </Button>
                 {authUser ? (
                   <Button
                     variant="outline"
-                    className="rounded-md"
+                    className="rounded-none"
                     onClick={handleLogout}
                   >
                     Sign out
@@ -73,7 +73,7 @@ export function TeamsSection() {
               <select
                 value={currentTeam}
                 onChange={(e) => void handleSwitchTeam(e.target.value)}
-                className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm"
+                className="w-full rounded-none border border-border bg-background px-3 py-2 font-mono text-sm"
                 disabled={teamBusy || teams.length === 0}
               >
                 {teams.length === 0 ? (
@@ -90,12 +90,12 @@ export function TeamsSection() {
                 <input
                   value={newTeamName}
                   onChange={(e) => setNewTeamName(e.target.value)}
-                  className="min-w-[10rem] flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm"
+                  className="min-w-[10rem] flex-1 rounded-none border border-border bg-background px-3 py-2 text-sm"
                   placeholder="New team name"
                 />
                 <Button
                   variant="outline"
-                  className="rounded-md"
+                  className="rounded-none"
                   disabled={teamBusy || !newTeamName.trim()}
                   onClick={() => void handleCreateTeam()}
                 >
@@ -127,11 +127,11 @@ export function TeamsSection() {
                 <input
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
-                  className="min-w-[12rem] flex-1 rounded-md border border-border bg-background px-3 py-2 font-mono text-sm"
+                  className="min-w-[12rem] flex-1 rounded-none border border-border bg-background px-3 py-2 font-mono text-sm"
                   placeholder="teammate@example.com"
                 />
                 <Button
-                  className="rounded-md"
+                  className="rounded-none"
                   disabled={teamBusy || !inviteEmail.trim() || !currentTeam}
                   onClick={() => void handleInviteMember()}
                 >

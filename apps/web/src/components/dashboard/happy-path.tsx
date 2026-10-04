@@ -44,7 +44,7 @@ export function HappyPathLadder({
         warnings.
       </p>
       {showWrongTeamHint ? (
-        <p className="mt-3 max-w-lg rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground">
+        <p className="mt-3 max-w-lg rounded-none border border-border bg-card px-3 py-2 text-sm text-foreground">
           You are viewing team{" "}
           <span className="font-mono">{teamSlug || "personal"}</span>. Apps may
           live on another team - switch with the team control in the header, or
@@ -63,7 +63,7 @@ export function HappyPathLadder({
         {onDeployClick ? (
           <Button
             size="sm"
-            className="rounded-md"
+            className="rounded-none"
             onClick={onDeployClick}
           >
             Deploy example hello
@@ -72,7 +72,7 @@ export function HappyPathLadder({
         <Button
           size="sm"
           variant="outline"
-          className="rounded-md"
+          className="rounded-none"
           onClick={() => copyText(HAPPY_PATH_LOGIN)}
         >
           Copy login
@@ -80,7 +80,7 @@ export function HappyPathLadder({
         <Button
           size="sm"
           variant="outline"
-          className="rounded-md"
+          className="rounded-none"
           onClick={() => copyText(HAPPY_PATH_DEPLOY)}
         >
           Copy CLI deploy
@@ -94,7 +94,7 @@ export function CopyTeamLoginButton() {
   return (
     <Button
       size="sm"
-      className="rounded-md"
+      className="rounded-none"
       onClick={() => copyText(HAPPY_PATH_LOGIN)}
     >
       Copy team login

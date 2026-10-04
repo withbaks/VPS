@@ -1,6 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
+import { ChevronDownIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/layout/page-header";
 import { useDashboard } from "@/components/dashboard/provider";
@@ -10,6 +12,8 @@ import {
   HappyPathLadder,
 } from "@/components/dashboard/happy-path";
 import { DeployWizard } from "@/components/dashboard/deploy-wizard";
+import { StatusPill } from "@/components/dashboard/status-pill";
+import { cn } from "cn";
 
 export function OverviewSection() {
   const {
@@ -34,6 +38,7 @@ export function OverviewSection() {
     onWizardSuccess,
   } = useDashboard();
 
+  const [platformOpen, setPlatformOpen] = useState(false);
   const running = apps.filter((a) => a.status === "running").length;
   const latest = deploys[0];
   const healthyEmpty =
@@ -57,7 +62,7 @@ export function OverviewSection() {
         actions={
           <div className="flex flex-wrap gap-2">
             <Button
-              className="rounded-md"
+              className="rounded-none"
               disabled={state === "error" || !agentConnected}
               onClick={() => setWizardOpen(true)}
             >
@@ -74,7 +79,7 @@ export function OverviewSection() {
             <h2 className="text-lg font-medium text-foreground">Apps</h2>
             <Link
               href="/apps"
-              className="font-mono text-xs text-muted-foreground underline-offset-2 hover:underline"
+              className="font-mono text-xs text-avni underline-offset-2 hover:underline"
             >
               View all
             </Link>
@@ -87,7 +92,7 @@ export function OverviewSection() {
           )}
 
           {state === "error" && (
-            <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
+            <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-4">
               <p className="text-sm font-medium text-destructive">
                 Control plane unreachable
               </p>
@@ -107,7 +112,7 @@ export function OverviewSection() {
           )}
 
           {state === "ready" && apps.length > 0 && (
-            <ul className="divide-y divide-border rounded-lg border border-border">
+            <ul className="divide-y divide-border rounded-xl bg-card ring-1 ring-foreground/10">
               {apps.slice(0, 5).map((app) => {
                 const active = app.slug === selectedSlug;
                 return (
@@ -119,7 +124,7 @@ export function OverviewSection() {
                         setLogService("");
                       }}
                       className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition ${
-                        active ? "bg-secondary" : "hover:bg-muted/60"
+                        active ? "bg-well" : "hover:bg-muted/60"
                       }`}
                     >
                       <div className="min-w-0">
@@ -131,9 +136,7 @@ export function OverviewSection() {
                             : ""}
                         </p>
                       </div>
-                      <Badge variant="outline" className="rounded-md capitalize">
-                        {app.status}
-                      </Badge>
+                      <StatusPill status={app.status} />
                     </button>
                   </li>
                 );
@@ -146,66 +149,132 @@ export function OverviewSection() {
           </p>
         </div>
 
-        <div className="space-y-4 rounded-lg border border-border p-5">
+        <div className="space-y-4 rounded-xl bg-card p-5 ring-1 ring-foreground/10">
           <h2 className="text-lg font-medium text-foreground">Platform</h2>
           {status ? (
             <dl className="space-y-2 text-sm">
-              <div className="flex justify-between gap-3">
+              <div className="flex items-center justify-between gap-3">
                 <dt className="text-muted-foreground">Control plane</dt>
-                <dd className="font-mono">{status.controlPlane}</dd>
+                <dd>
+                  <StatusPill status={status.controlPlane || "ok"} />
+                </dd>
               </div>
-              <div className="flex justify-between gap-3">
+              <div className="flex items-center justify-between gap-3">
                 <dt className="text-muted-foreground">Agent</dt>
-                <dd className="font-mono">{status.agent}</dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-muted-foreground">GitHub</dt>
-                <dd className="font-mono">
-                  {github?.connected
-                    ? `${github.mode}@${github.login}`
-                    : "offline"}
+                <dd>
+                  <StatusPill
+                    status={
+                      agentConnected
+                        ? status.agent || "connected"
+                        : "not_connected"
+                    }
+                    label={
+                      agentConnected
+                        ? status.agent || "connected"
+                        : "not connected"
+                    }
+                  />
                 </dd>
               </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-muted-foreground">Previews</dt>
-                <dd className="font-mono">
-                  {status.previews?.activePreviews ?? previews.length} active
+              <div className="flex items-center justify-between gap-3">
+                <dt className="text-muted-foreground">TLS</dt>
+                <dd>
+                  <StatusPill
+                    status={status.tlsMode || "missing"}
+                    label={status.tlsMode || "missing"}
+                    tone={
+                      status.tlsMode
+                        ? status.tlsMode.toLowerCase().includes("off")
+                          ? "warn"
+                          : "good"
+                        : "serious"
+                    }
+                  />
                 </dd>
               </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-muted-foreground">Addons</dt>
-                <dd className="font-mono">
-                  {status.addons
-                    ? `${status.addons.running ?? 0}/${status.addons.count ?? 0}`
-                    : `${addons.filter((a) => a.status === "running").length}/${addons.length}`}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-muted-foreground">Models</dt>
-                <dd className="font-mono text-avni">
-                  {status.models
-                    ? `${status.models.running ?? 0}/${status.models.count ?? 0}`
-                    : `${models.filter((m) => m.status === "running").length}/${models.length}`}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-muted-foreground">Policy</dt>
-                <dd className="font-mono text-[11px]">
-                  {(
-                    policy?.productionBranches ??
-                    status.previews?.productionBranches ?? ["main"]
-                  ).join(",")}
-                  →prod
-                </dd>
-              </div>
-              <div className="flex justify-between gap-3">
+              <div className="flex items-center justify-between gap-3">
                 <dt className="text-muted-foreground">Latest deploy</dt>
-                <dd className="truncate font-mono text-[11px]">
-                  {latest
-                    ? `${latest.appName || latest.id} · ${latest.status}`
-                    : "idle"}
+                <dd className="flex min-w-0 items-center gap-2">
+                  {latest ? (
+                    <>
+                      <span className="truncate font-mono text-[11px]">
+                        {latest.appName || latest.id}
+                      </span>
+                      <StatusPill status={latest.status} />
+                    </>
+                  ) : (
+                    <span className="font-mono text-[11px]">idle</span>
+                  )}
                 </dd>
               </div>
+
+              <div className="pt-2">
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 font-mono text-[11px] text-avni hover:underline"
+                  aria-expanded={platformOpen}
+                  aria-controls="overview-platform-details"
+                  onClick={() => setPlatformOpen((v) => !v)}
+                >
+                  <ChevronDownIcon
+                    className={cn(
+                      "size-3.5 transition-transform",
+                      platformOpen ? "rotate-0" : "-rotate-90",
+                    )}
+                    aria-hidden="true"
+                  />
+                  {platformOpen ? "Hide platform details" : "Platform details"}
+                </button>
+                {platformOpen ? (
+                  <dl
+                    id="overview-platform-details"
+                    className="mt-3 space-y-2 rounded-lg bg-well px-3 py-3"
+                  >
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-muted-foreground">GitHub</dt>
+                      <dd className="font-mono text-foreground">
+                        {github?.connected
+                          ? `${github.mode}@${github.login}`
+                          : "offline"}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-muted-foreground">Previews</dt>
+                      <dd className="font-mono text-foreground">
+                        {status.previews?.activePreviews ?? previews.length}{" "}
+                        active
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-muted-foreground">Addons</dt>
+                      <dd className="font-mono text-foreground">
+                        {status.addons
+                          ? `${status.addons.running ?? 0}/${status.addons.count ?? 0}`
+                          : `${addons.filter((a) => a.status === "running").length}/${addons.length}`}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-muted-foreground">Models</dt>
+                      <dd className="font-mono text-avni">
+                        {status.models
+                          ? `${status.models.running ?? 0}/${status.models.count ?? 0}`
+                          : `${models.filter((m) => m.status === "running").length}/${models.length}`}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-muted-foreground">Policy</dt>
+                      <dd className="font-mono text-[11px] text-foreground">
+                        {(
+                          policy?.productionBranches ??
+                          status.previews?.productionBranches ?? ["main"]
+                        ).join(",")}
+                        →prod
+                      </dd>
+                    </div>
+                  </dl>
+                ) : null}
+              </div>
+
               {status.message ? (
                 <p className="pt-2 text-sm leading-relaxed text-muted-foreground">
                   {status.message}
