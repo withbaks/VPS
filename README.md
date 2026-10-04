@@ -5,14 +5,43 @@ Self-hosted personal PaaS for your VPS. Ship side projects with `baks deploy` fr
 **Brand:** Cloud with Baks (`cloudwithbaks`)  
 **CLI:** `baks`
 
-This slice adds **multi-user / teams** (users, owner/member roles, team-scoped apps & addons, API tokens, `baks login` / `baks team`) on top of model hosting, rollouts, scaling, previews, metrics, secrets, multi-service apps, addons, GitHub, TLS, and rollback.
+This slice adds **VPS bootstrap UX** (`baks doctor` + one-command `baks init` / `make bootstrap`) on top of multi-user teams, model hosting, rollouts, scaling, previews, metrics, secrets, multi-service apps, addons, GitHub, TLS, and rollback.
+
+## Fresh VPS / laptop (start here)
+
+No tribal knowledge required. On a clean machine with Go 1.22+:
+
+```bash
+# Optional auto-install of Docker + Caddy on apt-based hosts:
+#   BAKS_INSTALL_DOCKER=1 BAKS_INSTALL_CADDY=1 make bootstrap
+
+make bootstrap          # or: ./scripts/install.sh
+# runs doctor (expect failures) → writes env → Postgres → builds → starts API + agent (+ dashboard)
+
+./bin/baks doctor       # should be mostly green
+./bin/baks login --email you@example.com --name You
+./bin/baks deploy --name hello --dir examples/hello
+# Live: https://hello.localhost:43180
+```
+
+| Command | What it does |
+|---|---|
+| `baks doctor` | Pass/fail/warn checks: Docker, BuildKit/buildx, Compose, ports, Postgres, API/agent, TLS mode, tools |
+| `baks init` | Writes `$BAKS_DATA_DIR/baks.env`, configures insecure-registries, `compose up` Postgres, builds `bin/*`, starts API + agent (dev PIDs) |
+| `make bootstrap` / `scripts/install.sh` | Builds CLI, pre-flight doctor, then `baks init` |
+| `baks init --systemd` | Same prep, but writes unit files under `$BAKS_DATA_DIR/systemd` instead of starting dev processes |
+| `baks init --skip-web` | Skip the Next.js dashboard |
+
+Defaults written into the env file: API `:43122`, agent `:43123`, Postgres `127.0.0.1:43132`, Caddy HTTPS `:43180`, registry `127.0.0.1:43125`, dashboard `:43121`, `BAKS_TLS_MODE=internal`, data dirs under `/tmp/baks-api` and `/tmp/baks-agent`.
+
+Logs/PIDs: `/tmp/baks-api/logs/*.log` and `/tmp/baks-api/run/*.pid`.
 
 ## Layout
 
 ```
 apps/web           Next.js dashboard
 cmd/api            Go control-plane HTTP API
-cmd/baks           Go CLI (`baks login|team|deploy|scale|preview|policy|addon|model|secret|metrics|github|…`)
+cmd/baks           Go CLI (`baks doctor|init|login|team|deploy|scale|preview|policy|addon|model|secret|metrics|github|…`)
 cmd/agent          Go VPS agent (build/run/scale/destroy + Docker + Caddy + addons + models + metrics)
 internal/store     Postgres desired-state store (users, teams, apps, previews, policy, deploys, …)
 internal/secretdata AES-256-GCM box + BAKS_SECRETS_KEY loading
@@ -25,6 +54,7 @@ examples/data-demo Sample app that probes DATABASE_URL + REDIS_URL
 examples/chat-demo Sample app that chats via MODEL_URL
 examples/model-stub Demo OpenAI-compatible inference stub (CPU-friendly; no large weights)
 examples/shop      Multi-service FE+API demo (baks.toml)
+scripts/install.sh One-command bootstrap (doctor → init)
 docker-compose.yml Local control-plane Postgres (port 43132)
 ```
 
@@ -469,6 +499,8 @@ $BAKS_AGENT_HOME/caddy/data/caddy/pki/authorities/local/root.crt
 
 ## Run locally (end-to-end)
 
+Prefer **[Fresh VPS / laptop](#fresh-vps--laptop-start-here)** (`make bootstrap`) for day-one bring-up. The steps below are the manual equivalent.
+
 ### 0. Docker daemon
 
 ```bash
@@ -629,8 +661,11 @@ go run ./cmd/baks logs --name hello --tail 50
 ## Makefile helpers
 
 ```bash
-make postgres # docker compose up -d postgres
-make build    # bin/api bin/baks bin/agent
+make bootstrap # scripts/install.sh → doctor + baks init (primary onboarding)
+make doctor    # bin/baks doctor
+make init      # bin/baks init
+make postgres  # docker compose up -d postgres
+make build     # bin/api bin/baks bin/agent
 make api
 make agent
 make web

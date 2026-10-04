@@ -18,7 +18,7 @@ import (
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
-const version = "0.13.0-dev"
+const version = "0.14.0-dev"
 
 func main() {
 	installAuthTransport()
@@ -105,6 +105,16 @@ func main() {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
+	case "doctor":
+		if err := runDoctor(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+	case "init", "bootstrap":
+		if err := runInit(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
 	case "metrics", "metric":
 		if err := runMetrics(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -132,6 +142,8 @@ Usage:
 
 Commands:
   version    Print CLI version
+  doctor     Check Docker, Compose, ports, Postgres, API/agent, TLS (fresh box)
+  init       Bootstrap Postgres + build/run API & agent (alias: bootstrap)
   login      Dev email login or API token → store in ~/.config/baks/config.json
   logout     Clear stored API token
   whoami     Show current user + team
@@ -155,6 +167,11 @@ Environment:
   BAKS_API_URL     Control plane base URL (default http://127.0.0.1:43122)
   BAKS_API_TOKEN   API token (overrides config file)
   BAKS_TEAM        Team slug/id for X-Baks-Team (overrides config)
+
+Fresh VPS / laptop:
+  scripts/install.sh   # or: make bootstrap
+  baks doctor
+  baks login && baks deploy --dir examples/hello
 `)
 }
 

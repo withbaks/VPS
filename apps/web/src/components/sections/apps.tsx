@@ -39,8 +39,7 @@ export function AppsSection() {
                 </p>
                 <p className="mt-1 text-sm text-muted-foreground">{error}</p>
                 <p className="mt-3 font-mono text-xs text-muted-foreground">
-                  Start Postgres + API: docker compose up -d postgres && go run
-                  ./cmd/api
+                  Fresh box: make bootstrap && baks doctor
                 </p>
               </div>
             )}
@@ -49,12 +48,13 @@ export function AppsSection() {
               <div className="rounded-lg border border-dashed border-border bg-muted px-5 py-8">
                 <p className="text-xl text-foreground">No apps yet</p>
                 <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
-                  Start Postgres, the API, and agent, then ship the sample app.
+                  Bootstrap the control plane, log in, then ship the sample app.
+                  Soft-auth lists the seeded personal team only.
                 </p>
                 <ol className="mt-5 space-y-2 font-mono text-xs text-foreground">
-                  <li>1. docker compose up -d postgres</li>
-                  <li>2. go run ./cmd/api</li>
-                  <li>3. go run ./cmd/agent</li>
+                  <li>1. make bootstrap   # or: baks init</li>
+                  <li>2. baks doctor</li>
+                  <li>3. baks login --email you@example.com</li>
                   <li>4. baks deploy --name hello --dir examples/hello</li>
                 </ol>
               </div>
