@@ -1,0 +1,275 @@
+package agent
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// TLS modes for the edge proxy.
+const (
+	TLSModeInternal = "internal" // Caddy local CA (default for demos / single-host)
+	TLSModeOff      = "off"      // plain HTTP
+	TLSModeACME     = "acme"     // public Let's Encrypt (needs public DNS + inbound 80/443)
+)
+
+type route struct {
+	Slug          string
+	HostPort      int
+	CustomDomains []string
+}
+
+type Proxy struct {
+	mu         sync.Mutex
+	dir        string
+	dataDir    string
+	listenPort int
+	httpPort   int
+	baseDomain string
+	tlsMode    string
+	routes     map[string]route
+	cmd        *exec.Cmd
+}
+
+func NewProxy(dir string, listenPort, httpPort int, baseDomain, tlsMode string) *Proxy {
+	tlsMode = normalizeTLSMode(tlsMode)
+	if httpPort == 0 && tlsMode != TLSModeOff {
+		httpPort = listenPort + 1
+	}
+	return &Proxy{
+		dir:        dir,
+		dataDir:    filepath.Join(dir, "data"),
+		listenPort: listenPort,
+		httpPort:   httpPort,
+		baseDomain: baseDomain,
+		tlsMode:    tlsMode,
+		routes:     make(map[string]route),
+	}
+}
+
+func normalizeTLSMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case TLSModeOff, "http", "disabled", "none":
+		return TLSModeOff
+	case TLSModeACME, "letsencrypt", "le":
+		return TLSModeACME
+	default:
+		return TLSModeInternal
+	}
+}
+
+func (p *Proxy) TLSMode() string { return p.tlsMode }
+
+func (p *Proxy) CARootPath() string {
+	return filepath.Join(p.dataDir, "caddy", "pki", "authorities", "local", "root.crt")
+}
+
+func (p *Proxy) SetRoute(slug string, hostPort int, customDomains []string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	domains := dedupeHostnames(customDomains)
+	if prev, ok := p.routes[slug]; ok && prev.HostPort == hostPort && sameStrings(prev.CustomDomains, domains) {
+		return nil
+	}
+	p.routes[slug] = route{
+		Slug:          slug,
+		HostPort:      hostPort,
+		CustomDomains: domains,
+	}
+	return p.rewriteAndReloadLocked()
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *Proxy) AppURL(slug string) string {
+	return p.hostURL(fmt.Sprintf("%s.%s", slug, p.baseDomain))
+}
+
+func (p *Proxy) hostURL(host string) string {
+	scheme := "http"
+	if p.tlsMode != TLSModeOff {
+		scheme = "https"
+	}
+	port := p.listenPort
+	if (scheme == "https" && port == 443) || (scheme == "http" && port == 80) {
+		return fmt.Sprintf("%s://%s", scheme, host)
+	}
+	return fmt.Sprintf("%s://%s:%d", scheme, host, port)
+}
+
+func (p *Proxy) Ensure() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := os.MkdirAll(p.dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(p.dataDir, 0o755); err != nil {
+		return err
+	}
+	if err := p.writeCaddyfileLocked(); err != nil {
+		return err
+	}
+	if p.cmd != nil && p.cmd.Process != nil {
+		return nil
+	}
+	return p.EnsureUnlocked()
+}
+
+func (p *Proxy) rewriteAndReloadLocked() error {
+	if err := p.writeCaddyfileLocked(); err != nil {
+		return err
+	}
+	cfg := filepath.Join(p.dir, "Caddyfile")
+	if p.cmd == nil || p.cmd.Process == nil {
+		return p.EnsureUnlocked()
+	}
+	_, err := runCmd("caddy", "reload", "--config", cfg, "--adapter", "caddyfile")
+	if err != nil {
+		_ = p.cmd.Process.Kill()
+		p.cmd = nil
+		return p.EnsureUnlocked()
+	}
+	return nil
+}
+
+func (p *Proxy) EnsureUnlocked() error {
+	if err := os.MkdirAll(p.dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(p.dataDir, 0o755); err != nil {
+		return err
+	}
+	if err := p.writeCaddyfileLocked(); err != nil {
+		return err
+	}
+	cfg := filepath.Join(p.dir, "Caddyfile")
+	cmd := exec.Command("caddy", "run", "--config", cfg, "--adapter", "caddyfile")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Env = append(os.Environ(),
+		"XDG_DATA_HOME="+p.dataDir,
+		"XDG_CONFIG_HOME="+filepath.Join(p.dir, "config"),
+	)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start caddy: %w", err)
+	}
+	p.cmd = cmd
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+func (p *Proxy) writeCaddyfileLocked() error {
+	if err := os.MkdirAll(p.dir, 0o755); err != nil {
+		return err
+	}
+	var b strings.Builder
+	b.WriteString("# Managed by Cloud with Baks agent — do not edit by hand\n")
+	b.WriteString("{\n")
+	switch p.tlsMode {
+	case TLSModeOff:
+		b.WriteString("\tauto_https off\n")
+		b.WriteString(fmt.Sprintf("\thttp_port %d\n", p.listenPort))
+	case TLSModeACME:
+		b.WriteString("\tauto_https disable_redirects\n")
+		b.WriteString(fmt.Sprintf("\thttps_port %d\n", p.listenPort))
+		if p.httpPort > 0 {
+			b.WriteString(fmt.Sprintf("\thttp_port %d\n", p.httpPort))
+		}
+	default: // internal
+		// Host-based sites + https_port (no port in site address) — reliable on custom ports.
+		b.WriteString("\tauto_https disable_redirects\n")
+		b.WriteString(fmt.Sprintf("\thttps_port %d\n", p.listenPort))
+		if p.httpPort > 0 {
+			b.WriteString(fmt.Sprintf("\thttp_port %d\n", p.httpPort))
+		}
+		b.WriteString("\tlocal_certs\n")
+	}
+	b.WriteString("\tservers {\n")
+	b.WriteString("\t\tprotocols h1 h2\n")
+	b.WriteString("\t}\n")
+	b.WriteString("}\n\n")
+
+	// Default catch-all / edge landing
+	if p.tlsMode == TLSModeOff {
+		b.WriteString(fmt.Sprintf(":%d {\n", p.listenPort))
+		b.WriteString("\trespond \"Cloud with Baks edge — deploy an app with baks deploy\" 200\n")
+		b.WriteString("}\n\n")
+	} else {
+		// Use base domain host so SNI + internal certs work (avoid bare :port TLS pitfalls).
+		b.WriteString(fmt.Sprintf("%s {\n", p.baseDomain))
+		if p.tlsMode == TLSModeInternal {
+			b.WriteString("\ttls internal\n")
+		}
+		b.WriteString("\trespond \"Cloud with Baks edge — deploy an app with baks deploy\" 200\n")
+		b.WriteString("}\n\n")
+	}
+
+	slugs := make([]string, 0, len(p.routes))
+	for slug := range p.routes {
+		slugs = append(slugs, slug)
+	}
+	sort.Strings(slugs)
+	for _, slug := range slugs {
+		rt := p.routes[slug]
+		hosts := []string{fmt.Sprintf("%s.%s", slug, p.baseDomain)}
+		hosts = append(hosts, rt.CustomDomains...)
+		for _, host := range hosts {
+			b.WriteString(p.siteBlock(host, rt.HostPort))
+		}
+	}
+
+	return os.WriteFile(filepath.Join(p.dir, "Caddyfile"), []byte(b.String()), 0o644)
+}
+
+func (p *Proxy) siteBlock(host string, hostPort int) string {
+	var b strings.Builder
+	switch p.tlsMode {
+	case TLSModeOff:
+		b.WriteString(fmt.Sprintf("http://%s:%d {\n", host, p.listenPort))
+		b.WriteString(fmt.Sprintf("\treverse_proxy 127.0.0.1:%d\n", hostPort))
+		b.WriteString("}\n\n")
+	case TLSModeACME:
+		// Hostname only — Caddy binds https_port; obtains Let's Encrypt when DNS allows.
+		b.WriteString(fmt.Sprintf("%s {\n", host))
+		b.WriteString(fmt.Sprintf("\treverse_proxy 127.0.0.1:%d\n", hostPort))
+		b.WriteString("}\n\n")
+	default:
+		b.WriteString(fmt.Sprintf("%s {\n", host))
+		b.WriteString("\ttls internal\n")
+		b.WriteString(fmt.Sprintf("\treverse_proxy 127.0.0.1:%d\n", hostPort))
+		b.WriteString("}\n\n")
+	}
+	return b.String()
+}
+
+func dedupeHostnames(in []string) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	for _, h := range in {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" {
+			continue
+		}
+		if _, ok := seen[h]; ok {
+			continue
+		}
+		seen[h] = struct{}{}
+		out = append(out, h)
+	}
+	sort.Strings(out)
+	return out
+}

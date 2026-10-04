@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: baks-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: baks
+      POSTGRES_PASSWORD: baks
+      POSTGRES_DB: baks
+    ports:
+      - "127.0.0.1:43132:5432"
+    volumes:
+      - baks_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U baks -d baks"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  baks_pgdata:
