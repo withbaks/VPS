@@ -1,6 +1,7 @@
 "use client";
 
-import { BellIcon, MoonIcon, SunIcon } from "lucide-react";
+import { BellIcon, MoonIcon, SunIcon, UsersIcon } from "lucide-react";
+import Link from "next/link";
 import { useTheme } from "next-themes";
 import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -13,17 +14,25 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { breadcrumbsFor } from "@/components/layout/nav-config";
+import type { TeamRecord } from "@/lib/api";
 
 export function TopHeader({
   email,
   team,
+  teamName,
+  teams = [],
+  onSwitchTeam,
 }: {
   email?: string;
   team?: string;
+  teamName?: string;
+  teams?: TeamRecord[];
+  onSwitchTeam?: (slug: string) => void;
 }) {
   const pathname = usePathname();
   const crumbs = breadcrumbsFor(pathname);
   const { resolvedTheme, setTheme } = useTheme();
+  const teamLabel = teamName || team || "no team";
 
   return (
     <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border px-4 sm:px-6">
@@ -49,45 +58,98 @@ export function TopHeader({
       </nav>
 
       <div className="flex items-center gap-1.5">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              className="rounded-md max-w-52"
+              aria-label={`Current team ${teamLabel}. Open team switcher`}
+            >
+              <UsersIcon aria-hidden="true" className="size-3.5 shrink-0" />
+              <span className="truncate font-mono text-[11px]">{teamLabel}</span>
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-48">
+            <DropdownMenuLabel>Team</DropdownMenuLabel>
+            {teams.length === 0 ? (
+              <DropdownMenuItem disabled>No teams loaded</DropdownMenuItem>
+            ) : (
+              teams.map((t) => (
+                <DropdownMenuItem
+                  key={t.id}
+                  disabled={!onSwitchTeam || t.slug === team}
+                  onClick={() => onSwitchTeam?.(t.slug)}
+                >
+                  <span className="font-mono text-xs">
+                    {t.name}
+                    {t.slug === team ? " · active" : ""}
+                  </span>
+                </DropdownMenuItem>
+              ))
+            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem asChild>
+              <Link href="/teams">Manage teams</Link>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
         <Button
           variant="ghost"
           size="icon-sm"
           aria-label="Notifications"
           title="Notifications (stub)"
         >
-          <BellIcon />
+          <BellIcon aria-hidden="true" />
         </Button>
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label="Toggle theme"
+          aria-label={
+            resolvedTheme === "dark"
+              ? "Switch to light theme"
+              : "Switch to dark theme"
+          }
           onClick={() =>
             setTheme(resolvedTheme === "dark" ? "light" : "dark")
           }
         >
-          <SunIcon className="dark:hidden" />
-          <MoonIcon className="hidden dark:block" />
+          <SunIcon className="dark:hidden" aria-hidden="true" />
+          <MoonIcon className="hidden dark:block" aria-hidden="true" />
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm" className="rounded-md max-w-44">
+            <Button
+              variant="outline"
+              size="sm"
+              className="rounded-md max-w-44"
+              aria-label={
+                email
+                  ? `Account menu for ${email}${team ? `, team ${team}` : ""}`
+                  : "Account menu"
+              }
+            >
               <span className="truncate font-mono text-[11px]">
                 {email || "signed out"}
-                {team ? ` · ${team}` : ""}
               </span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuLabel>Account</DropdownMenuLabel>
             <DropdownMenuItem disabled>Profile (stub)</DropdownMenuItem>
-            <DropdownMenuItem disabled>Company (stub)</DropdownMenuItem>
+            <DropdownMenuItem asChild>
+              <Link href="/teams">Teams</Link>
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={() =>
                 setTheme(resolvedTheme === "dark" ? "light" : "dark")
               }
             >
-              Toggle theme
+              {resolvedTheme === "dark"
+                ? "Switch to light theme"
+                : "Switch to dark theme"}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

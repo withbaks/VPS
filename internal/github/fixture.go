@@ -19,7 +19,7 @@ func EnsureFixtureRepo(dataDir, sourceDir string) (barePath string, err error) {
 		dataDir = filepath.Join(os.TempDir(), "baks-api")
 	}
 	if sourceDir == "" {
-		sourceDir = findHelloExample()
+		sourceDir = FindHelloExample()
 	}
 	if sourceDir == "" {
 		return "", fmt.Errorf("could not find examples/hello — set BAKS_FIXTURE_SRC")
@@ -80,8 +80,11 @@ func FixtureRepos(barePath string) []Repo {
 	}}
 }
 
-func findHelloExample() string {
+// FindHelloExample locates the bundled examples/hello sample on disk.
+// Honors BAKS_FIXTURE_SRC / BAKS_EXAMPLE_HELLO when set.
+func FindHelloExample() string {
 	candidates := []string{
+		os.Getenv("BAKS_EXAMPLE_HELLO"),
 		os.Getenv("BAKS_FIXTURE_SRC"),
 		"examples/hello",
 		filepath.Join("..", "examples", "hello"),
@@ -98,6 +101,10 @@ func findHelloExample() string {
 			continue
 		}
 		if st, err := os.Stat(filepath.Join(c, "Dockerfile")); err == nil && !st.IsDir() {
+			abs, err := filepath.Abs(c)
+			if err == nil {
+				return abs
+			}
 			return c
 		}
 	}

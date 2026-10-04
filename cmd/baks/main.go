@@ -193,11 +193,13 @@ func runStatus() error {
 		Store         string `json:"store"`
 		Agent         string `json:"agent"`
 		BaseDomain    string `json:"baseDomain"`
-		ProxyPort     int    `json:"proxyPort"`
-		TLSMode       string `json:"tlsMode"`
-		TLSNote       string `json:"tlsNote"`
-		ExampleAppURL string `json:"exampleAppURL"`
-		Message       string `json:"message"`
+		ProxyPort          int    `json:"proxyPort"`
+		HTTPPort           int    `json:"httpPort"`
+		TLSMode            string `json:"tlsMode"`
+		TLSNote            string `json:"tlsNote"`
+		ExampleAppURL      string `json:"exampleAppURL"`
+		ExampleAppHTTPURL  string `json:"exampleAppHTTPURL"`
+		Message            string `json:"message"`
 		Secrets       struct {
 			Configured bool   `json:"configured"`
 			Cipher     string `json:"cipher"`
@@ -241,6 +243,9 @@ func runStatus() error {
 	fmt.Printf("  phase:         %s\n", out.Phase)
 	fmt.Printf("  base domain:   %s\n", out.BaseDomain)
 	fmt.Printf("  proxy port:    %d\n", out.ProxyPort)
+	if out.HTTPPort > 0 {
+		fmt.Printf("  http port:     %d\n", out.HTTPPort)
+	}
 	fmt.Printf("  tls mode:      %s\n", out.TLSMode)
 	if out.Secrets.Configured {
 		fmt.Printf("  secrets:       %s (key=%s)\n", out.Secrets.Cipher, out.Secrets.KeySource)
@@ -262,8 +267,11 @@ func runStatus() error {
 			out.Scaling.TotalReplicas, out.Scaling.MaxReplicas)
 	}
 	fmt.Printf("  models:        %d/%d running (demo stub)\n", out.Models.Running, out.Models.Count)
+	if out.ExampleAppHTTPURL != "" {
+		fmt.Printf("  app HTTP form: %s\n", out.ExampleAppHTTPURL)
+	}
 	if out.ExampleAppURL != "" {
-		fmt.Printf("  app URL form:  %s\n", out.ExampleAppURL)
+		fmt.Printf("  app HTTPS:     %s\n", out.ExampleAppURL)
 	}
 	if out.TLSNote != "" {
 		fmt.Printf("  tls note:      %s\n", out.TLSNote)

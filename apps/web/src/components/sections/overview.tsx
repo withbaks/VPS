@@ -2,9 +2,14 @@
 
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/layout/page-header";
 import { useDashboard } from "@/components/dashboard/provider";
+import { Button } from "@/components/ui/button";
+import {
+  CopyTeamLoginButton,
+  HappyPathLadder,
+} from "@/components/dashboard/happy-path";
+import { DeployWizard } from "@/components/dashboard/deploy-wizard";
 
 export function OverviewSection() {
   const {
@@ -22,10 +27,20 @@ export function OverviewSection() {
     selectedSlug,
     setSelectedSlug,
     setLogService,
+    currentTeam,
+    agentConnected,
+    wizardOpen,
+    setWizardOpen,
+    onWizardSuccess,
   } = useDashboard();
 
   const running = apps.filter((a) => a.status === "running").length;
   const latest = deploys[0];
+  const healthyEmpty =
+    state === "ready" &&
+    apps.length === 0 &&
+    Boolean(status) &&
+    agentConnected;
 
   return (
     <div className="animate-rise space-y-8">
@@ -40,19 +55,16 @@ export function OverviewSection() {
           </Badge>
         }
         actions={
-          <Button
-            size="sm"
-            className="rounded-md"
-            onClick={() =>
-              navigator.clipboard
-                ?.writeText(
-                  "baks login --email alice@example.com && baks team create Acme",
-                )
-                .catch(() => undefined)
-            }
-          >
-            Copy team login
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              className="rounded-md"
+              disabled={state === "error" || !agentConnected}
+              onClick={() => setWizardOpen(true)}
+            >
+              Deploy app
+            </Button>
+            <CopyTeamLoginButton />
+          </div>
         }
       />
 
@@ -70,7 +82,7 @@ export function OverviewSection() {
 
           {state === "loading" && (
             <p className="text-sm text-muted-foreground">
-              Checking the control plane…
+              Checking the control plane...
             </p>
           )}
 
@@ -80,24 +92,18 @@ export function OverviewSection() {
                 Control plane unreachable
               </p>
               <p className="mt-1 text-sm text-muted-foreground">{error}</p>
+              <p className="mt-3 font-mono text-xs text-muted-foreground">
+                Fresh box: make bootstrap && baks doctor
+              </p>
             </div>
           )}
 
           {state === "ready" && apps.length === 0 && (
-            <div className="rounded-lg border border-dashed border-border bg-muted px-5 py-8">
-              <p className="text-lg font-medium text-foreground">No apps yet</p>
-              <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
-                On a fresh box, bootstrap once, then deploy. Soft-auth here is
-                the seeded personal team — sign in under Teams to see other
-                teams&apos; apps.
-              </p>
-              <ol className="mt-5 space-y-2 font-mono text-xs text-muted-foreground">
-                <li>1. make bootstrap   # or: baks init</li>
-                <li>2. baks doctor</li>
-                <li>3. baks login --email you@example.com</li>
-                <li>4. baks deploy --name hello --dir examples/hello</li>
-              </ol>
-            </div>
+            <HappyPathLadder
+              teamSlug={currentTeam}
+              showWrongTeamHint={healthyEmpty}
+              onDeployClick={() => setWizardOpen(true)}
+            />
           )}
 
           {state === "ready" && apps.length > 0 && (
@@ -120,7 +126,9 @@ export function OverviewSection() {
                         <p className="font-medium text-foreground">{app.name}</p>
                         <p className="truncate font-mono text-xs text-muted-foreground">
                           {app.slug}
-                          {app.url ? ` · ${app.url}` : ""}
+                          {app.httpUrl || app.url
+                            ? ` · ${app.httpUrl || app.url}`
+                            : ""}
                         </p>
                       </div>
                       <Badge variant="outline" className="rounded-md capitalize">
@@ -211,6 +219,13 @@ export function OverviewSection() {
           )}
         </div>
       </div>
+
+      <DeployWizard
+        open={wizardOpen}
+        onOpenChange={setWizardOpen}
+        onSuccess={onWizardSuccess}
+        disabled={!agentConnected}
+      />
     </div>
   );
 }

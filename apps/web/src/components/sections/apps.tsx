@@ -1,34 +1,127 @@
 "use client";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { useDashboard } from "@/components/dashboard/provider";
+import { HappyPathLadder, copyText } from "@/components/dashboard/happy-path";
+import { DeployWizard } from "@/components/dashboard/deploy-wizard";
 import { PageHeader } from "@/components/layout/page-header";
+import { preferredOpenURL } from "@/lib/api";
 
 export function AppsSection() {
   const {
     apps, deploys, hint, status, github, state, error,
     selectedSlug, setSelectedSlug, setLogService,
-    addons, models, previews, policy, agentConnected,
+    addons, models, previews, policy, agentConnected, currentTeam,
+    wizardOpen, setWizardOpen, deploySuccess, setDeploySuccess, onWizardSuccess,
   } = useDashboard();
+
+  const healthyEmpty =
+    state === "ready" &&
+    apps.length === 0 &&
+    Boolean(status) &&
+    agentConnected;
+
+  const successApp =
+    deploySuccess &&
+    apps.find((a: { slug: string }) => a.slug === deploySuccess.slug);
 
   return (
     <div className="animate-rise space-y-6">
       <PageHeader
         title="Apps"
         description="Connected apps, deploy status, and platform snapshot for the active team."
+        actions={
+          <Button
+            className="rounded-md"
+            disabled={state === "error" || !agentConnected}
+            onClick={() => setWizardOpen(true)}
+          >
+            Deploy app
+          </Button>
+        }
       />
+
+      {deploySuccess ? (
+        <div
+          className="rounded-lg border border-border bg-muted/60 px-5 py-4"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <p className="text-base font-medium text-foreground">
+                {successApp?.status === "running" ||
+                preferredOpenURL(deploySuccess) ||
+                deploySuccess.url
+                  ? "Deploy succeeded"
+                  : "Deploy queued"}
+              </p>
+              <p className="mt-1 font-mono text-xs text-muted-foreground">
+                {deploySuccess.slug}
+                {preferredOpenURL(deploySuccess)
+                  ? ` · ${preferredOpenURL(deploySuccess)}`
+                  : ""}
+              </p>
+              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                Primary link is HTTP (no cert warning). HTTPS tip:{" "}
+                <code className="font-mono">{deploySuccess.trustTip}</code>
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {preferredOpenURL(deploySuccess) ? (
+                <Button asChild size="lg" className="rounded-md">
+                  <a
+                    href={preferredOpenURL(deploySuccess)}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open URL
+                  </a>
+                </Button>
+              ) : null}
+              {deploySuccess.url &&
+              deploySuccess.httpUrl &&
+              deploySuccess.url !== deploySuccess.httpUrl ? (
+                <Button asChild size="sm" variant="outline" className="rounded-md">
+                  <a href={deploySuccess.url} target="_blank" rel="noreferrer">
+                    Open HTTPS
+                  </a>
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                variant="outline"
+                className="rounded-md"
+                onClick={() => copyText(deploySuccess.trustTip)}
+              >
+                Copy TLS tip
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="rounded-md"
+                onClick={() => setDeploySuccess(null)}
+              >
+                Dismiss
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <div className="grid gap-6 md:grid-cols-[1.35fr_1fr]">
           <div className="rounded-lg border border-border p-5">
             <div className="mb-4 flex items-center justify-between gap-3">
               <h2 className="text-base font-medium text-foreground">Apps list</h2>
               <span className="font-mono text-xs text-muted-foreground">
-                {state === "loading" ? "…" : `${apps.length} connected`}
+                {state === "loading" ? "..." : `${apps.length} connected`}
               </span>
             </div>
 
             {state === "loading" && (
               <p className="text-sm text-muted-foreground">
-                Checking the control plane…
+                Checking the control plane...
               </p>
             )}
 
@@ -45,25 +138,41 @@ export function AppsSection() {
             )}
 
             {state === "ready" && apps.length === 0 && (
-              <div className="rounded-lg border border-dashed border-border bg-muted px-5 py-8">
-                <p className="text-xl text-foreground">No apps yet</p>
-                <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
-                  Bootstrap the control plane, log in, then ship the sample app.
-                  Soft-auth lists the seeded personal team only.
-                </p>
-                <ol className="mt-5 space-y-2 font-mono text-xs text-foreground">
-                  <li>1. make bootstrap   # or: baks init</li>
-                  <li>2. baks doctor</li>
-                  <li>3. baks login --email you@example.com</li>
-                  <li>4. baks deploy --name hello --dir examples/hello</li>
-                </ol>
-              </div>
+              <HappyPathLadder
+                teamSlug={currentTeam}
+                showWrongTeamHint={healthyEmpty}
+                onDeployClick={() => setWizardOpen(true)}
+              />
             )}
 
             {state === "ready" && apps.length > 0 && (
               <ul className="divide-y divide-border">
-                {apps.map((app) => {
+                {apps.map((app: {
+                  id: string;
+                  slug: string;
+                  name: string;
+                  status: string;
+                  url?: string;
+                  httpUrl?: string;
+                  image?: string;
+                  replicas?: number;
+                  services?: Array<{
+                    name: string;
+                    primary?: boolean;
+                    public?: boolean;
+                    status?: string;
+                    url?: string;
+                    httpUrl?: string;
+                    networkAlias?: string;
+                    port?: number;
+                  }>;
+                  githubRepo?: string;
+                  githubBranch?: string;
+                  customDomains?: string[];
+                  previousImage?: string;
+                }) => {
                   const active = app.slug === selectedSlug;
+                  const open = preferredOpenURL(app);
                   return (
                     <li key={app.id} className="py-4">
                       <button
@@ -87,24 +196,26 @@ export function AppsSection() {
                                 ? ` · ${app.image}`
                                 : ""}
                           </p>
-                          {app.url ? (
+                          {open ? (
                             <a
-                              href={app.url}
+                              href={open}
                               target="_blank"
                               rel="noreferrer"
                               onClick={(e) => e.stopPropagation()}
                               className="mt-1 inline-block truncate font-mono text-sm text-foreground underline-offset-2 hover:underline"
                             >
-                              {app.url}
+                              {open}
                             </a>
                           ) : (
                             <p className="mt-1 text-sm text-muted-foreground">
-                              HTTPS URL pending…
+                              URL pending...
                             </p>
                           )}
                           {app.services && app.services.length > 0 ? (
                             <ul className="mt-2 space-y-1">
-                              {app.services.map((svc) => (
+                              {app.services.map((svc) => {
+                                const svcOpen = preferredOpenURL(svc);
+                                return (
                                 <li
                                   key={svc.name}
                                   className="font-mono text-[11px] text-foreground"
@@ -113,24 +224,25 @@ export function AppsSection() {
                                   {svc.primary ? " ★" : ""} ·{" "}
                                   {svc.public ? "public" : "private"}
                                   {svc.status ? ` · ${svc.status}` : ""}
-                                  {svc.url ? (
+                                  {svcOpen ? (
                                     <>
                                       {" · "}
                                       <a
-                                        href={svc.url}
+                                        href={svcOpen}
                                         target="_blank"
                                         rel="noreferrer"
                                         onClick={(e) => e.stopPropagation()}
                                         className="text-foreground underline-offset-2 hover:underline"
                                       >
-                                        {svc.url}
+                                        {svcOpen}
                                       </a>
                                     </>
                                   ) : !svc.public && svc.networkAlias ? (
                                     <> · dns://{svc.networkAlias}:{svc.port}</>
                                   ) : null}
                                 </li>
-                              ))}
+                                );
+                              })}
                             </ul>
                           ) : null}
                           {app.githubRepo ? (
@@ -168,7 +280,7 @@ export function AppsSection() {
               <h2 className="text-base font-medium text-foreground">Deploy status</h2>
 
               {state === "loading" && (
-                <p className="mt-4 text-sm text-muted-foreground">Loading…</p>
+                <p className="mt-4 text-sm text-muted-foreground">Loading...</p>
               )}
 
               {state === "ready" && deploys.length === 0 && (
@@ -176,14 +288,33 @@ export function AppsSection() {
                   <p className="text-sm font-medium text-foreground">Idle</p>
                   <p className="mt-1 text-sm text-muted-foreground">
                     {hint ||
-                      "No deploys queued. Run baks deploy when you are ready."}
+                      "No deploys queued. Use Deploy app to ship the hello example."}
                   </p>
+                  <Button
+                    size="sm"
+                    className="mt-3 rounded-md"
+                    disabled={!agentConnected}
+                    onClick={() => setWizardOpen(true)}
+                  >
+                    Deploy example hello
+                  </Button>
                 </div>
               )}
 
               {state === "ready" && deploys.length > 0 && (
                 <ul className="mt-4 space-y-3">
-                  {deploys.slice(0, 8).map((deploy) => (
+                  {deploys.slice(0, 8).map((deploy: {
+                    id: string;
+                    kind?: string;
+                    appName?: string;
+                    status: string;
+                    strategy?: string;
+                    replicasTotal?: number;
+                    replicasUpdated?: number;
+                    step?: string;
+                    message: string;
+                    url?: string;
+                  }) => (
                     <li key={deploy.id} className="rounded-lg bg-secondary/60 p-3">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono text-xs text-muted-foreground">
@@ -235,14 +366,14 @@ export function AppsSection() {
                       <p className="mt-2 text-sm text-muted-foreground">
                         {deploy.message}
                       </p>
-                      {deploy.url ? (
+                      {preferredOpenURL(deploy) || deploy.url ? (
                         <a
-                          href={deploy.url}
+                          href={preferredOpenURL(deploy) || deploy.url}
                           target="_blank"
                           rel="noreferrer"
                           className="mt-2 inline-block font-mono text-xs text-foreground underline-offset-2 hover:underline"
                         >
-                          {deploy.url}
+                          {preferredOpenURL(deploy) || deploy.url}
                         </a>
                       ) : null}
                     </li>
@@ -306,7 +437,7 @@ export function AppsSection() {
                     <dd className="font-mono text-foreground">
                       {status.addons
                         ? `${status.addons.running ?? 0}/${status.addons.count ?? 0} running`
-                        : `${addons.filter((a) => a.status === "running").length}/${addons.length}`}
+                        : `${addons.filter((a: { status: string }) => a.status === "running").length}/${addons.length}`}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-3">
@@ -314,7 +445,7 @@ export function AppsSection() {
                     <dd className="font-mono text-foreground">
                       {status.models
                         ? `${status.models.running ?? 0}/${status.models.count ?? 0} running`
-                        : `${models.filter((m) => m.status === "running").length}/${models.length}`}
+                        : `${models.filter((m: { status: string }) => m.status === "running").length}/${models.length}`}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-3">
@@ -343,19 +474,19 @@ export function AppsSection() {
                   </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-muted-foreground">Base domain</dt>
-                    <dd className="font-mono">{status.baseDomain ?? "…"}</dd>
+                    <dd className="font-mono">{status.baseDomain ?? "..."}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-muted-foreground">TLS</dt>
                     <dd className="font-mono text-foreground">
-                      {status.tlsMode ?? "…"}
+                      {status.tlsMode ?? "..."}
                     </dd>
                   </div>
-                  {status.exampleAppURL ? (
+                  {status.exampleAppHTTPURL || status.exampleAppURL ? (
                     <div className="flex justify-between gap-3">
                       <dt className="text-muted-foreground">App URL</dt>
                       <dd className="truncate font-mono text-foreground">
-                        {status.exampleAppURL}
+                        {status.exampleAppHTTPURL || status.exampleAppURL}
                       </dd>
                     </div>
                   ) : null}
@@ -376,6 +507,13 @@ export function AppsSection() {
             </div>
           </div>
       </div>
+
+      <DeployWizard
+        open={wizardOpen}
+        onOpenChange={setWizardOpen}
+        onSuccess={onWizardSuccess}
+        disabled={!agentConnected}
+      />
     </div>
   );
 }

@@ -17,6 +17,7 @@ import {
   createAddon,
   createModel,
   createTeam,
+  deployExample,
   deployFromRepo,
   destroyAddon,
   detachAddon,
@@ -41,8 +42,10 @@ import {
   fetchTeams,
   formatBytes,
   getApiBase,
+  getStoredEmail,
   getStoredTeam,
   getStoredToken,
+  preferredOpenURL,
   githubOAuthStartURL,
   inviteTeamMember,
   linkAppRepo,
@@ -137,55 +140,101 @@ function useDashboardState() {
   const [teams, setTeams] = useState<TeamRecord[]>([]);
   const [currentTeam, setCurrentTeam] = useState<string>("");
   const [members, setMembers] = useState<TeamMember[]>([]);
-  const [loginEmail, setLoginEmail] = useState("dev@localhost");
+  const [loginEmail, setLoginEmail] = useState(() => getStoredEmail() || "you@example.com");
+  const [loginName, setLoginName] = useState("You");
   const [inviteEmail, setInviteEmail] = useState("");
   const [newTeamName, setNewTeamName] = useState("");
   const [teamBusy, setTeamBusy] = useState(false);
+  const [sessionReady, setSessionReady] = useState(false);
+  const [needsLogin, setNeedsLogin] = useState(false);
+  const [loginError, setLoginError] = useState("");
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [deploySuccess, setDeploySuccess] = useState<{
+    url: string;
+    httpUrl?: string;
+    slug: string;
+    trustTip: string;
+  } | null>(null);
+
+  function pickDefaultTeam(
+    teamsList: TeamRecord[],
+    preferred?: TeamRecord | null,
+  ): string {
+    const stored = getStoredTeam();
+    if (stored && teamsList.some((t) => t.slug === stored)) {
+      return stored;
+    }
+    const personal =
+      teamsList.find((t) => t.slug === "personal") ||
+      preferred ||
+      teamsList[0];
+    const slug = personal?.slug || "";
+    if (slug) setStoredTeam(slug);
+    return slug;
+  }
 
   useEffect(() => {
     let cancelled = false;
 
-    async function ensureSession() {
+    async function ensureSession(): Promise<boolean> {
       if (getStoredToken()) {
         try {
           const me = await fetchMe();
-          if (cancelled) return;
+          if (cancelled) return false;
           setAuthUser(me.user);
           setTeams(me.teams ?? []);
-          const team = getStoredTeam() || me.team?.slug || "";
+          const team = pickDefaultTeam(me.teams ?? [], me.team);
           setCurrentTeam(team);
+          setLoginEmail(me.user.email);
+          if (me.user.name) setLoginName(me.user.name);
+          setNeedsLogin(false);
           if (team) {
             const mem = await fetchTeamMembers(team).catch(() => ({
               members: [] as TeamMember[],
             }));
             if (!cancelled) setMembers(mem.members ?? []);
           }
-          return;
+          return true;
         } catch {
-          /* fall through to soft default login */
+          clearAuthSession({ keepEmail: true });
         }
       }
-      try {
-        const login = await devLogin("dev@localhost", "Local Dev");
-        if (cancelled) return;
-        setAuthUser(login.user);
-        setTeams(login.teams ?? []);
-        setCurrentTeam(login.team?.slug || "personal");
-        setLoginEmail(login.user.email);
-        const mem = await fetchTeamMembers(login.team?.slug || "personal").catch(
-          () => ({ members: [] as TeamMember[] }),
-        );
-        if (!cancelled) setMembers(mem.members ?? []);
-      } catch {
-        /* soft mode still serves data without a stored token */
+      // Do not soft-login automatically - juniors must Sign in explicitly.
+      if (!cancelled) {
+        setAuthUser(null);
+        setNeedsLogin(true);
+        const remembered = getStoredEmail();
+        if (remembered) setLoginEmail(remembered);
       }
+      return false;
     }
 
     async function load(initial: boolean) {
       if (initial) {
         setState("loading");
         setError("");
-        await ensureSession();
+        const ok = await ensureSession();
+        if (cancelled) return;
+        setSessionReady(true);
+        if (!ok) {
+          // Still probe control plane health for the login gate.
+          try {
+            const statusRes = await fetchStatus();
+            if (!cancelled) {
+              setStatus(statusRes);
+              setState("ready");
+            }
+          } catch (err) {
+            if (!cancelled) {
+              setError(err instanceof Error ? err.message : "API unreachable");
+              setState("error");
+            }
+          }
+          return;
+        }
+      }
+      if (!getStoredToken()) {
+        return;
       }
       try {
         const [appsRes, deploysRes, statusRes, ghRes, addonsRes, modelsRes, previewRes] =
@@ -747,24 +796,113 @@ function useDashboardState() {
     }
   }
 
-  async function handleDevLogin() {
+  async function handleDevLogin(opts?: {
+    email?: string;
+    name?: string;
+  }): Promise<boolean> {
+    const email = (opts?.email ?? loginEmail).trim();
+    const name =
+      (opts?.name ?? loginName).trim() ||
+      email.split("@")[0] ||
+      "You";
     setTeamBusy(true);
+    setLoginError("");
     try {
-      const login = await devLogin(loginEmail.trim(), loginEmail.split("@")[0]);
+      const login = await devLogin(email, name);
       setAuthUser(login.user);
       setTeams(login.teams ?? []);
-      setCurrentTeam(login.team?.slug || "");
-      setActionMsg(`Signed in as ${login.user.email}`);
-      const mem = await fetchTeamMembers(login.team?.slug || "personal");
+      setLoginEmail(login.user.email);
+      if (login.user.name) setLoginName(login.user.name);
+      // Prefer personal/default team after UI login; clear stale team from prior user.
+      const personal =
+        (login.teams ?? []).find((t) => t.slug === "personal") || login.team;
+      const teamSlug = personal?.slug || login.team?.slug || "";
+      if (teamSlug) setStoredTeam(teamSlug);
+      setCurrentTeam(teamSlug);
+      setNeedsLogin(false);
+      setActionMsg(`Signed in as ${login.user.email} · team ${teamSlug}`);
+      const mem = await fetchTeamMembers(teamSlug || "personal");
       setMembers(mem.members ?? []);
       setSelectedSlug("");
-      const appsRes = await fetchApps();
+      setDeploySuccess(null);
+      const [appsRes, deploysRes, statusRes] = await Promise.all([
+        fetchApps(),
+        fetchDeploys(),
+        fetchStatus(),
+      ]);
       setApps(appsRes.apps);
+      setDeploys(deploysRes.deploys);
+      setHint(deploysRes.hint ?? "");
+      setStatus(statusRes);
       setSelectedSlug(appsRes.apps[0]?.slug || "");
+      setState("ready");
+      return true;
     } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : "Login failed");
+      const msg = err instanceof Error ? err.message : "Login failed";
+      setLoginError(msg);
+      setActionMsg(msg);
+      return false;
     } finally {
       setTeamBusy(false);
+    }
+  }
+
+  async function refreshAppsAndDeploys() {
+    const [appsRes, deploysRes] = await Promise.all([
+      fetchApps(),
+      fetchDeploys(),
+    ]);
+    setApps(appsRes.apps);
+    setDeploys(deploysRes.deploys);
+    setHint(deploysRes.hint ?? "");
+    return appsRes.apps;
+  }
+
+  async function onWizardSuccess(result: {
+    deployId: string;
+    appSlug: string;
+    url: string;
+    httpUrl?: string;
+    trustTip: string;
+  }) {
+    const open = preferredOpenURL(result) || result.url;
+    setDeploySuccess({
+      url: result.url,
+      httpUrl: result.httpUrl,
+      slug: result.appSlug,
+      trustTip: result.trustTip,
+    });
+    setSelectedSlug(result.appSlug);
+    setActionMsg(`Deployed ${result.appSlug} - ${open}`);
+    try {
+      const list = await refreshAppsAndDeploys();
+      if (list.some((a) => a.slug === result.appSlug)) {
+        setSelectedSlug(result.appSlug);
+      }
+    } catch {
+      /* polling load will catch up */
+    }
+  }
+
+  async function onDeployExampleQuick(appName = "hello") {
+    setDeployBusy(true);
+    setActionMsg("");
+    try {
+      const res = await deployExample({ appName });
+      const open = preferredOpenURL(res) || res.url || "";
+      setSelectedSlug(res.app?.slug || appName);
+      setDeploySuccess({
+        url: res.url || "",
+        httpUrl: res.httpUrl,
+        slug: res.app?.slug || appName,
+        trustTip: res.trustTip || `curl -k ${res.url || ""}`,
+      });
+      setActionMsg(res.note || `Deploy queued: ${open}`);
+      await refreshAppsAndDeploys();
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : "Deploy example failed");
+    } finally {
+      setDeployBusy(false);
     }
   }
 
@@ -826,12 +964,15 @@ function useDashboardState() {
   }
 
   function handleLogout() {
-    clearAuthSession();
+    clearAuthSession({ keepEmail: true });
     setAuthUser(null);
     setTeams([]);
     setMembers([]);
     setCurrentTeam("");
-    setActionMsg("Signed out - soft mode still maps local calls to personal.");
+    setApps([]);
+    setDeploys([]);
+    setNeedsLogin(true);
+    setActionMsg("Signed out. Sign in again to use your team.");
   }
 
 
@@ -847,14 +988,16 @@ function useDashboardState() {
     secretValue, setSecretValue, revealedSecrets, metricsSeries, metricsError,
     previews, policy, previewBusy, scaleBusy, scaleInput, setScaleInput,
     scaleService, setScaleService, authUser, teams, currentTeam, members,
-    loginEmail, setLoginEmail, inviteEmail, setInviteEmail, newTeamName, setNewTeamName,
-    teamBusy, selectedApp, agentConnected, canRollback,
+    loginEmail, setLoginEmail, loginName, setLoginName, inviteEmail, setInviteEmail,
+    newTeamName, setNewTeamName, teamBusy, selectedApp, agentConnected, canRollback,
+    sessionReady, needsLogin, loginError, wizardOpen, setWizardOpen, deploySuccess,
+    setDeploySuccess, onWizardSuccess, onDeployExampleQuick, refreshAppsAndDeploys,
     onRollback, onScale, onAttachDomain, onConnectDev, onConnectPAT,
     onDisconnectGitHub, onLinkAndDeploy, onDestroyPreview, onCreateAddon, onDestroyAddon,
     onCreateModel, onStopModel, onAttachModel, onDetachModel, onAttachAddon, onDetachAddon,
     onReveal, onSetSecret, onRevealSecret, onUnsetSecret, handleDevLogin, handleSwitchTeam,
     handleInviteMember, handleCreateTeam, handleLogout, formatBytes, getApiBase, getStoredToken,
-    githubOAuthStartURL,
+    getStoredEmail, githubOAuthStartURL,
   };
 }
 

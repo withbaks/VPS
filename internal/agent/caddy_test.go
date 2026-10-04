@@ -31,6 +31,9 @@ func TestCaddyfileMultiUpstream(t *testing.T) {
 	if !strings.Contains(body, "lb_policy round_robin") {
 		t.Fatalf("missing lb_policy:\n%s", body)
 	}
+	if !strings.Contains(body, "http://hello.localhost:43181") {
+		t.Fatalf("missing HTTP demo site block:\n%s", body)
+	}
 }
 
 func TestCaddyfileSingleUpstreamNoLBBlock(t *testing.T) {

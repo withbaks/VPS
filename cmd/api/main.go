@@ -65,6 +65,9 @@ func main() {
 	log.Printf("data dir: %s", dataDir)
 	log.Printf("TLS mode: %s", normalizeTLS(tlsMode))
 	log.Printf("App URLs will look like %s://<slug>.%s:%d", scheme, baseDomain, proxyPort)
+	if srv.HTTPPort > 0 && scheme == "https" {
+		log.Printf("App HTTP demo URLs: http://<slug>.%s:%d (no cert warning)", baseDomain, srv.HTTPPort)
+	}
 	if srv.GitHub.ClientID != "" {
 		log.Printf("GitHub OAuth: configured (redirect %s)", srv.GitHub.RedirectURL)
 	} else {

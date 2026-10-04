@@ -7,7 +7,7 @@ import { PageHeader } from "@/components/layout/page-header";
 
 export function TeamsSection() {
   const {
-    authUser, currentTeam, members, loginEmail, setLoginEmail, inviteEmail, setInviteEmail, newTeamName, setNewTeamName, teamBusy, teams, status, handleDevLogin, handleSwitchTeam, handleInviteMember, handleCreateTeam, handleLogout, getStoredToken,
+    authUser, currentTeam, members, loginEmail, setLoginEmail, loginName, setLoginName, inviteEmail, setInviteEmail, newTeamName, setNewTeamName, teamBusy, teams, status, handleDevLogin, handleSwitchTeam, handleInviteMember, handleCreateTeam, handleLogout, getStoredToken,
   } = useDashboard();
 
   return (
@@ -26,7 +26,7 @@ export function TeamsSection() {
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
             <div className="space-y-3">
               <label className="block text-xs font-medium text-muted-foreground">
-                Dev login (email)
+                Dev login (email + name)
               </label>
               <div className="flex flex-wrap gap-2">
                 <input
@@ -34,13 +34,21 @@ export function TeamsSection() {
                   onChange={(e) => setLoginEmail(e.target.value)}
                   className="min-w-[12rem] flex-1 rounded-md border border-border bg-background px-3 py-2 font-mono text-sm"
                   placeholder="you@example.com"
+                  aria-label="Email"
+                />
+                <input
+                  value={loginName}
+                  onChange={(e) => setLoginName(e.target.value)}
+                  className="min-w-[8rem] flex-1 rounded-md border border-border bg-background px-3 py-2 font-mono text-sm"
+                  placeholder="You"
+                  aria-label="Name"
                 />
                 <Button
-                  disabled={teamBusy || !loginEmail.trim()}
+                  disabled={teamBusy || !loginEmail.trim() || !loginName.trim()}
                   onClick={() => void handleDevLogin()}
                   className="rounded-md"
                 >
-                  {teamBusy ? "…" : "Sign in"}
+                  {teamBusy ? "..." : "Sign in"}
                 </Button>
                 {authUser ? (
                   <Button
@@ -54,7 +62,7 @@ export function TeamsSection() {
               </div>
               <p className="font-mono text-[11px] text-muted-foreground">
                 token {getStoredToken() ? "stored" : "none"} · default{" "}
-                {status?.auth?.defaultToken ? "baks_dev_token_…" : "-"}
+                {status?.auth?.defaultToken ? "baks_dev_token_..." : "-"}
               </p>
             </div>
 
@@ -132,8 +140,10 @@ export function TeamsSection() {
               </div>
               <p className="text-xs text-muted-foreground">
                 Creates the user if needed (dev-friendly). They can{" "}
-                <code className="font-mono">baks login --email …</code> and
-                switch to this team.
+                <code className="font-mono">
+                  baks login --email you@example.com --name You
+                </code>{" "}
+                and switch to this team.
               </p>
             </div>
           </div>

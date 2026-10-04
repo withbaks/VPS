@@ -7,15 +7,22 @@ import { TopHeader } from "@/components/layout/top-header";
 import { CommandMenu } from "@/components/command-menu";
 import { Button } from "@/components/ui/button";
 import { cn } from "cn";
+import type { TeamRecord } from "@/lib/api";
 
 export function AppShell({
   children,
   email,
   team,
+  teamName,
+  teams,
+  onSwitchTeam,
 }: {
   children: React.ReactNode;
   email?: string;
   team?: string;
+  teamName?: string;
+  teams?: TeamRecord[];
+  onSwitchTeam?: (slug: string) => void;
 }) {
   const [commandOpen, setCommandOpen] = React.useState(false);
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
@@ -56,6 +63,11 @@ export function AppShell({
             <MenuIcon />
           </Button>
           <p className="text-sm font-medium">Cloud with Baks</p>
+          {team ? (
+            <span className="ml-auto truncate font-mono text-[11px] text-muted-foreground">
+              {teamName || team}
+            </span>
+          ) : null}
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col p-3 sm:p-4 md:p-5">
@@ -64,8 +76,18 @@ export function AppShell({
               "flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground",
             )}
           >
-            <TopHeader email={email} team={team} />
-            <main className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+            <TopHeader
+              email={email}
+              team={team}
+              teamName={teamName}
+              teams={teams}
+              onSwitchTeam={onSwitchTeam}
+            />
+            <main
+              id="main-content"
+              aria-label="Dashboard content"
+              className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6"
+            >
               {children}
             </main>
           </div>

@@ -17,6 +17,7 @@ type AppService struct {
 	PreviousImage string `json:"previousImage,omitempty"`
 	Container     string `json:"container,omitempty"`
 	URL           string `json:"url,omitempty"`
+	HTTPURL       string `json:"httpUrl,omitempty"` // plaintext demo URL (Caddy HTTP port); no cert warning
 	NetworkAlias  string `json:"networkAlias,omitempty"` // private DNS name on baks-net
 	Replicas      int    `json:"replicas,omitempty"`     // desired replicas for this service (default 1)
 	ReplicaPorts  []int  `json:"replicaPorts,omitempty"` // host ports for each replica (LB upstreams)
@@ -31,6 +32,7 @@ type App struct {
 	Kind                string            `json:"kind,omitempty"` // production | preview
 	TeamID              string            `json:"teamId,omitempty"`
 	URL                 string            `json:"url,omitempty"`
+	HTTPURL             string            `json:"httpUrl,omitempty"` // plaintext demo URL when TLS is on
 	Port                int               `json:"port"`
 	HostPort            int               `json:"hostPort,omitempty"`
 	HealthPath          string            `json:"healthPath"`
@@ -87,6 +89,7 @@ type Deploy struct {
 	UpdatedAt  time.Time         `json:"updatedAt"`
 	Message    string            `json:"message"`
 	URL        string            `json:"url,omitempty"`
+	HTTPURL    string            `json:"httpUrl,omitempty"` // plaintext demo URL when TLS is on
 	Image      string            `json:"image,omitempty"`
 	ArtifactID string            `json:"artifactId,omitempty"`
 	Port       int               `json:"port"`

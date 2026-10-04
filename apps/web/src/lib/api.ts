@@ -60,11 +60,13 @@ export function setStoredTeam(team: string) {
   localStorage.setItem(AUTH_TEAM_KEY, team);
 }
 
-export function clearAuthSession() {
+export function clearAuthSession(opts?: { keepEmail?: boolean }) {
   if (typeof window === "undefined") return;
   localStorage.removeItem(AUTH_TOKEN_KEY);
-  localStorage.removeItem(AUTH_EMAIL_KEY);
   localStorage.removeItem(AUTH_TEAM_KEY);
+  if (!opts?.keepEmail) {
+    localStorage.removeItem(AUTH_EMAIL_KEY);
+  }
 }
 
 function authHeaders(extra?: HeadersInit): HeadersInit {
@@ -99,6 +101,7 @@ export type AppService = {
   container?: string;
   containers?: string[];
   url?: string;
+  httpUrl?: string;
   networkAlias?: string;
   replicas?: number;
   replicaPorts?: number[];
@@ -111,6 +114,7 @@ export type AppRecord = {
   status: string;
   kind?: string;
   url?: string;
+  httpUrl?: string;
   port?: number;
   hostPort?: number;
   healthPath?: string;
@@ -175,12 +179,22 @@ export type DeployRecord = {
   updatedAt?: string;
   message: string;
   url?: string;
+  httpUrl?: string;
   image?: string;
   strategy?: string;
   replicasUpdated?: number;
   replicasTotal?: number;
   step?: string;
 };
+
+/** Prefer plaintext HTTP demo URL so browsers do not warn on the local CA. */
+export function preferredOpenURL(target?: {
+  httpUrl?: string;
+  url?: string;
+} | null): string {
+  if (!target) return "";
+  return target.httpUrl || target.url || "";
+}
 
 export type AddonRecord = {
   id: string;
@@ -285,10 +299,12 @@ export type PlatformStatus = {
   agent: string;
   message: string;
   proxyPort?: number;
+  httpPort?: number;
   baseDomain?: string;
   tlsMode?: string;
   tlsNote?: string;
   exampleAppURL?: string;
+  exampleAppHTTPURL?: string;
   github?: GitHubStatus;
   addons?: { count?: number; running?: number; byType?: Record<string, number>; note?: string };
   models?: {
@@ -633,6 +649,36 @@ export async function deployFromRepo(appIdOrSlug: string) {
     `/v1/apps/${encodeURIComponent(appIdOrSlug)}/deploy`,
     {},
   );
+}
+
+export async function deployExample(opts?: {
+  appName?: string;
+  env?: Record<string, string>;
+  port?: number;
+  healthPath?: string;
+}) {
+  return postJSON<{
+    id: string;
+    status: string;
+    message: string;
+    url?: string;
+    httpUrl?: string;
+    deploy: DeployRecord;
+    app: AppRecord;
+    trustTip?: string;
+    tlsNote?: string;
+    note?: string;
+    example?: string;
+  }>("/v1/deploys/example", {
+    appName: opts?.appName || "hello",
+    env: opts?.env || {},
+    ...(opts?.port ? { port: opts.port } : {}),
+    ...(opts?.healthPath ? { healthPath: opts.healthPath } : {}),
+  });
+}
+
+export async function fetchDeploy(id: string) {
+  return getJSON<DeployRecord>(`/v1/deploys/${encodeURIComponent(id)}`);
 }
 
 export function githubOAuthStartURL() {

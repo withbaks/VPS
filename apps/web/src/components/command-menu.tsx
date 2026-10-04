@@ -39,10 +39,15 @@ export function CommandMenu({ open, onOpenChange }: CommandMenuProps) {
     command();
   }
 
+  const nextTheme = resolvedTheme === "dark" ? "light" : "dark";
+
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
-      <CommandInput placeholder="Search pages and actions…" />
-      <CommandList>
+      <CommandInput
+        placeholder="Search pages and actions..."
+        aria-label="Search pages and actions"
+      />
+      <CommandList aria-label="Command results">
         <CommandEmpty>No matches.</CommandEmpty>
         {navGroups.map((group) => (
           <CommandGroup key={group.title} heading={group.title}>
@@ -51,8 +56,9 @@ export function CommandMenu({ open, onOpenChange }: CommandMenuProps) {
                 key={item.href}
                 value={`${item.title} ${item.description ?? ""} ${group.title}`}
                 onSelect={() => runCommand(() => router.push(item.href))}
+                aria-label={`Go to ${item.title}`}
               >
-                <item.icon />
+                <item.icon aria-hidden="true" />
                 <span>{item.title}</span>
               </CommandItem>
             ))}
@@ -60,16 +66,14 @@ export function CommandMenu({ open, onOpenChange }: CommandMenuProps) {
         ))}
         <CommandGroup heading="Utilities">
           <CommandItem
-            onSelect={() =>
-              runCommand(() =>
-                setTheme(resolvedTheme === "dark" ? "light" : "dark"),
-              )
-            }
+            aria-label={`Switch to ${nextTheme} theme`}
+            onSelect={() => runCommand(() => setTheme(nextTheme))}
           >
-            Toggle theme
+            Switch to {nextTheme} theme
             <CommandShortcut>T</CommandShortcut>
           </CommandItem>
           <CommandItem
+            aria-label="Go to overview"
             onSelect={() =>
               runCommand(() => {
                 const first = flattenNavItems()[0];

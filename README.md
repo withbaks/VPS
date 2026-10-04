@@ -1,11 +1,9 @@
 # Cloud with Baks
 
-Self-hosted personal PaaS for your VPS. Ship side projects with `baks deploy` from a **local directory**, a **`baks.toml` multi-service app**, or a **linked GitHub repo**, get reachable **HTTPS** URL(s), **scale to N replicas** on one host, ship **rolling deploys** (health-gated, one replica at a time), open **ephemeral preview deploys** for PRs (`pr-12-myapp`), attach **managed Postgres / Redis** sidecars, host **open-source model services** (`MODEL_URL`), collaborate with **multi-user teams**, store **encrypted secrets**, see **basic CPU / memory / restart metrics**, keep metadata in Postgres, roll back, and tail per-service logs.
-
-**Brand:** Cloud with Baks (`cloudwithbaks`)  
-**CLI:** `baks`
-
-This slice adds **VPS bootstrap UX** (`baks doctor` + one-command `baks init` / `make bootstrap`) on top of multi-user teams, model hosting, rollouts, scaling, previews, metrics, secrets, multi-service apps, addons, GitHub, TLS, and rollback.
+Self-hosted PaaS for your VPS.
+Deploy from a directory or GitHub, get an HTTPS URL, scale on one host.
+Bootstrap with `make bootstrap`, then sign in and deploy from the dashboard (or `baks login` + `baks deploy`).
+**Brand:** Cloud with Baks (`cloudwithbaks`) · **CLI:** `baks`
 
 ## Fresh VPS / laptop (start here)
 
@@ -16,13 +14,17 @@ No tribal knowledge required. On a clean machine with Go 1.22+:
 #   BAKS_INSTALL_DOCKER=1 BAKS_INSTALL_CADDY=1 make bootstrap
 
 make bootstrap          # or: ./scripts/install.sh
-# runs doctor (expect failures) → writes env → Postgres → builds → starts API + agent (+ dashboard)
+# runs doctor (expect failures) -> writes env -> Postgres -> builds -> starts API + agent (+ dashboard)
 
 ./bin/baks doctor       # should be mostly green
-./bin/baks login --email you@example.com --name You
-./bin/baks deploy --name hello --dir examples/hello
-# Live: https://hello.localhost:43180
+# Dashboard http://127.0.0.1:43121 → Sign in (email + name) → Deploy app → Open URL
+# Or CLI: ./bin/baks login --email you@example.com --name You
+#         ./bin/baks deploy --name hello --dir examples/hello
+# Open (no cert warning): http://hello.localhost:43181
+# HTTPS: https://hello.localhost:43180
 ```
+
+**Open without a cert scare.** Prefer the HTTP demo URL (`http://hello.localhost:43181`). App HTTPS uses Caddy's local CA (not Let's Encrypt): `curl -k https://hello.localhost:43180`, or trust `$BAKS_AGENT_HOME/caddy/data/caddy/pki/authorities/local/root.crt` (default agent home: `/tmp/baks-agent`). Dashboard: [http://127.0.0.1:43121](http://127.0.0.1:43121) - Sign in, then **Deploy app** for the hello example.
 
 | Command | What it does |
 |---|---|
@@ -32,9 +34,13 @@ make bootstrap          # or: ./scripts/install.sh
 | `baks init --systemd` | Same prep, but writes unit files under `$BAKS_DATA_DIR/systemd` instead of starting dev processes |
 | `baks init --skip-web` | Skip the Next.js dashboard |
 
-Defaults written into the env file: API `:43122`, agent `:43123`, Postgres `127.0.0.1:43132`, Caddy HTTPS `:43180`, registry `127.0.0.1:43125`, dashboard `:43121`, `BAKS_TLS_MODE=internal`, data dirs under `/tmp/baks-api` and `/tmp/baks-agent`.
+Defaults written into the env file: API `:43122`, agent `:43123`, Postgres `127.0.0.1:43132`, Caddy HTTPS `:43180`, Caddy HTTP demo `:43181`, registry `127.0.0.1:43125`, dashboard `:43121`, `BAKS_TLS_MODE=internal`, data dirs under `/tmp/baks-api` and `/tmp/baks-agent`.
 
 Logs/PIDs: `/tmp/baks-api/logs/*.log` and `/tmp/baks-api/run/*.pid`.
+
+## More capabilities
+
+Deep feature docs, ports, layout, and manual bring-up live below. Day-one users can stop at Fresh VPS.
 
 ## Layout
 
@@ -143,7 +149,7 @@ Scale a running app to **N container replicas** on the same VPS. The agent start
 ```bash
 baks deploy --name hello --dir examples/hello --env GREETING='Hello from Cloud with Baks'
 baks scale hello --replicas 3
-# prove LB — /whoami returns BAKS_REPLICA + hostname
+# prove LB - /whoami returns BAKS_REPLICA + hostname
 for i in 1 2 3 4 5 6; do curl -4ks https://hello.localhost:43180/whoami; echo; done
 baks status   # apps show ×N and upstream ports
 baks metrics --app hello   # one series per replica container
@@ -160,15 +166,15 @@ API:
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/v1/apps/{id}/scale` | `{ "replicas": N, "service?: "api" }` — queue scale job |
+| `POST` | `/v1/apps/{id}/scale` | `{ "replicas": N, "service?: "api" }` - queue scale job |
 
 Dashboard: **Horizontal scale** section (replica input + Scale). Status payload includes `scaling` (`singleHost`, `totalReplicas`, `maxReplicas`).
 
-**Limits:** 1–16 replicas per app/service on one host. Private Docker DNS aliases for multi-service still point at replica 1 (Caddy LB is for public HTTPS).
+**Limits:** 1-16 replicas per app/service on one host. Private Docker DNS aliases for multi-service still point at replica 1 (Caddy LB is for public HTTPS).
 
 ### Path to a second node (not implemented)
 
-Today the control plane talks to **one** agent. A later multi-node slice would: register multiple agents, place replica subsets per node, and point Caddy (or an L4 LB) at cross-host upstreams. No Kubernetes required for that path — same Docker + agent model, with placement in desired state.
+Today the control plane talks to **one** agent. A later multi-node slice would: register multiple agents, place replica subsets per node, and point Caddy (or an L4 LB) at cross-host upstreams. No Kubernetes required for that path - same Docker + agent model, with placement in desired state.
 
 ## Rolling deploys
 
@@ -178,7 +184,7 @@ When an app has **more than one replica**, `baks deploy` defaults to strategy **
 baks scale hello --replicas 3
 baks deploy --name hello --dir examples/hello \
   --env GREETING='Rolling hello' --strategy rolling
-# CLI prints: [starting|rolling 1/3] Rolling 1/3 — healthy r1 …
+# CLI prints: [starting|rolling 1/3] Rolling 1/3 - healthy r1 …
 baks rollback --name hello   # still works with N replicas (rolling by default)
 # Force all-at-once replace (legacy behavior):
 baks deploy --name hello --dir examples/hello --strategy recreate
@@ -210,7 +216,7 @@ Ephemeral apps get their own slug and HTTPS URL (for example `https://pr-12-hell
 # Production (unchanged)
 baks deploy --name hello --dir examples/hello --env GREETING='Production hello'
 
-# Preview — separate URL, production stays up
+# Preview - separate URL, production stays up
 baks deploy --preview --pr 12 --name hello --dir examples/hello \
   --env GREETING='Preview PR #12'
 curl -k https://hello.localhost:43180/
@@ -247,7 +253,7 @@ Dashboard: **Preview deploys** section lists live previews with Open / Tear down
 
 ## Basic metrics
 
-The VPS agent samples Docker stats every **5s** for containers labeled `baks.managed=true` (CPU %, memory usage/limit, restart count) and posts them to the control plane. Postgres keeps about **15 minutes** of history. Not a Prometheus/Grafana stack — clear numbers + light history.
+The VPS agent samples Docker stats every **5s** for containers labeled `baks.managed=true` (CPU %, memory usage/limit, restart count) and posts them to the control plane. Postgres keeps about **15 minutes** of history. Not a Prometheus/Grafana stack - clear numbers + light history.
 
 ```bash
 baks deploy --name hello --dir examples/hello
@@ -309,7 +315,7 @@ Merge order into containers at deploy/restart: **plain env → secrets → addon
 
 First-class model services (same sidecar pattern as addons). Create a service, get internal + public endpoints, attach to an app to inject `MODEL_URL`.
 
-**Demo vs production:** the default image is `baks-model-stub:local` — a tiny **OpenAI-compatible stub** built from `examples/model-stub`. It answers `/v1/chat/completions` without downloading multi‑GB weights, which fits CPU-only / disk-limited VMs. For real models later, swap the sidecar image for Ollama / vLLM (GPU optional).
+**Demo vs production:** the default image is `baks-model-stub:local` - a tiny **OpenAI-compatible stub** built from `examples/model-stub`. It answers `/v1/chat/completions` without downloading multi‑GB weights, which fits CPU-only / disk-limited VMs. For real models later, swap the sidecar image for Ollama / vLLM (GPU optional).
 
 ```bash
 baks model create --name demo
@@ -335,13 +341,13 @@ curl -k https://model-demo.localhost:43180/v1/chat/completions \
 baks model stop demo
 ```
 
-Dashboard: **Model hosting** — create / attach / stop.
+Dashboard: **Model hosting** - create / attach / stop.
 
 Set `BAKS_MODEL_STUB_DIR` if the agent should build the stub from a non-default path (defaults to `examples/model-stub` / `/workspace/examples/model-stub`).
 
 ## Multi-user / teams
 
-Basic multi-tenant access for a personal PaaS — not enterprise IAM.
+Basic multi-tenant access for a personal PaaS - not enterprise IAM.
 
 - **Users** via dev email login (`POST /v1/auth/dev-login`) or an API token
 - **Teams** with `owner` / `member` roles
@@ -375,7 +381,7 @@ Well-known local token for the seeded user: `baks_dev_token_local_default`
 
 Set `BAKS_AUTH_REQUIRED=true` to reject unauthenticated API calls (agent + webhooks + health stay open).
 
-Dashboard: **Teams** — sign in, switch team, create team, invite members. Status phase is `teams`.
+Dashboard: **Teams** - sign in, switch team, create team, invite members. Status phase is `teams`.
 
 ### Teams smoke (Docker-backed)
 
@@ -643,7 +649,7 @@ go run ./cmd/baks logs --name hello --tail 50
 | Container run + `--restart unless-stopped` | Real |
 | Env vars | Real (`--env KEY=VALUE`) |
 | Managed Postgres / Redis addons | Real (sidecars on `baks-net`, inject `DATABASE_URL` / `REDIS_URL`) |
-| Open-source model hosting | Real (demo OpenAI-compatible stub image; inject `MODEL_URL`; public Caddy route). Full-weight Ollama/vLLM/GPU is optional/later — documented honestly as demo vs production. |
+| Open-source model hosting | Real (demo OpenAI-compatible stub image; inject `MODEL_URL`; public Caddy route). Full-weight Ollama/vLLM/GPU is optional/later - documented honestly as demo vs production. |
 | Multi-user / teams | Real (users, teams, owner/member, API tokens, team-scoped apps/addons/models; soft auth for local demos) |
 | Multi-service apps (`baks.toml`) | Real (per-service build/run, private DNS aliases, public Caddy routes) |
 | SSO / SAML / fine-grained RBAC / billing / audit product | **Out of scope** |
@@ -696,9 +702,9 @@ make cli ARGS='deploy --name chat --dir examples/chat-demo'
 | `BAKS_HTTP_PORT` | `43181` | Caddy HTTP (when TLS on) |
 | `BAKS_BASE_DOMAIN` | `localhost` | App hostnames (`*.localhost`) |
 | `BAKS_TLS_MODE` | `internal` | `internal` \| `off` \| `acme` |
-| `BAKS_MODEL_STUB_DIR` | `examples/model-stub` (auto-discover) | Agent — build context for demo model image |
-| `BAKS_AUTH_REQUIRED` | `false` | API — when `true`, require Bearer token (agent/webhooks/health stay public) |
-| `BAKS_API_TOKEN` | _(empty)_ | CLI — overrides `~/.config/baks/config.json` token |
-| `BAKS_TEAM` | _(empty)_ | CLI — overrides config team (`X-Baks-Team`) |
-| `BAKS_CONFIG` | `~/.config/baks/config.json` | CLI — config path |
+| `BAKS_MODEL_STUB_DIR` | `examples/model-stub` (auto-discover) | Agent - build context for demo model image |
+| `BAKS_AUTH_REQUIRED` | `false` | API - when `true`, require Bearer token (agent/webhooks/health stay public) |
+| `BAKS_API_TOKEN` | _(empty)_ | CLI - overrides `~/.config/baks/config.json` token |
+| `BAKS_TEAM` | _(empty)_ | CLI - overrides config team (`X-Baks-Team`) |
+| `BAKS_CONFIG` | `~/.config/baks/config.json` | CLI - config path |
 | `NEXT_PUBLIC_BAKS_API_URL` | `http://127.0.0.1:43122` | Dashboard (display + OAuth start) |

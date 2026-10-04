@@ -62,7 +62,7 @@ Exit code 1 if any check fails.
 	}
 
 	if !quiet {
-		fmt.Println("Cloud with Baks — doctor")
+		fmt.Println("Cloud with Baks - doctor")
 		fmt.Println()
 	}
 
@@ -89,8 +89,9 @@ Exit code 1 if any check fails.
 		}
 		line := fmt.Sprintf("  [%s] %-18s %s", mark, c.Name, c.Detail)
 		fmt.Println(line)
+		// Every FAIL/warn with a fix gets one actionable line under the check.
 		if c.Hint != "" && c.Level != levelPass {
-			fmt.Printf("         → %s\n", c.Hint)
+			fmt.Printf("         -> %s\n", c.Hint)
 		}
 	}
 
@@ -98,12 +99,14 @@ Exit code 1 if any check fails.
 		fmt.Println()
 		fmt.Printf("Summary: %d pass, %d fail, %d warn\n", pass, fail, warn)
 		if fail > 0 {
-			fmt.Println("Fix failures, then re-run: baks doctor")
+			fmt.Println("Fix each FAIL line above, then re-run: baks doctor")
 			fmt.Println("Or bootstrap: baks init   (or: make bootstrap / scripts/install.sh)")
 		} else if warn > 0 {
-			fmt.Println("Ready enough to run — address warnings when you can.")
+			fmt.Println("Ready enough to run. Address warnings when you can.")
+			printDoctorNextCommands()
 		} else {
-			fmt.Println("All checks passed. Next: baks login && baks deploy --dir examples/hello")
+			fmt.Println("All checks passed.")
+			printDoctorNextCommands()
 		}
 	}
 
@@ -111,6 +114,15 @@ Exit code 1 if any check fails.
 		return fmt.Errorf("doctor: %d check(s) failed", fail)
 	}
 	return nil
+}
+
+func printDoctorNextCommands() {
+	fmt.Println("Next:")
+	fmt.Println("  1. Open dashboard http://127.0.0.1:43121 and Sign in (email + name)")
+	fmt.Println("     or: baks login --email you@example.com --name You")
+	fmt.Println("  2. Deploy example hello from the dashboard (or: baks deploy --name hello --dir examples/hello)")
+	fmt.Println("  3. open http://hello.localhost:43181   # HTTP demo, no cert warning")
+	fmt.Println("     HTTPS: https://hello.localhost:43180  (curl -k, or trust local Caddy CA)")
 }
 
 func collectDoctorChecks() []doctorCheck {
@@ -150,7 +162,7 @@ func checkBinary(name, bin string, required bool, hint string) []doctorCheck {
 			ver = ver[:i]
 		}
 		if len(ver) > 80 {
-			ver = ver[:80] + "…"
+			ver = ver[:80] + "..."
 		}
 	}
 	detail := path
@@ -188,11 +200,11 @@ func checkDocker() []doctorCheck {
 			return out
 		}
 		if len(msg) > 120 {
-			msg = msg[:120] + "…"
+			msg = msg[:120] + "..."
 		}
 		out = append(out, doctorCheck{
 			Name: "docker daemon", Level: levelFail,
-			Detail: "not reachable — " + msg,
+			Detail: "not reachable - " + msg,
 			Hint:   "Start the daemon: sudo dockerd >/tmp/dockerd.log 2>&1 &   (or: sudo systemctl start docker)",
 		})
 		return out
@@ -222,7 +234,7 @@ func checkBuildx() []doctorCheck {
 		return []doctorCheck{{
 			Name: "buildx", Level: levelWarn,
 			Detail: "buildx plugin missing; classic builder may work with DOCKER_BUILDKIT=1",
-			Hint:   "Install: mkdir -p ~/.docker/cli-plugins && curl -fsSL …/buildx-… -o ~/.docker/cli-plugins/docker-buildx",
+			Hint:   "Install: mkdir -p ~/.docker/cli-plugins && curl -fsSL .../buildx-... -o ~/.docker/cli-plugins/docker-buildx",
 		}}
 	}
 	return []doctorCheck{{
@@ -268,7 +280,7 @@ func checkInsecureRegistry() []doctorCheck {
 	}
 	raw, err := exec.Command("docker", "info", "--format", "{{json .RegistryConfig.InsecureRegistryCIDRs}} {{json .RegistryConfig.IndexConfigs}}").CombinedOutput()
 	if err != nil {
-		// daemon down — already failed above
+		// daemon down - already failed above
 		return []doctorCheck{{Name: "insecure-registry", Level: levelSkip, Detail: "skipped (daemon unreachable)"}}
 	}
 	s := string(raw)
@@ -295,7 +307,7 @@ func checkInsecureRegistry() []doctorCheck {
 	}
 	return []doctorCheck{{
 		Name: "insecure-registry", Level: levelWarn,
-		Detail: fmt.Sprintf("%s not listed — local registry push may fail", reg),
+		Detail: fmt.Sprintf("%s not listed - local registry push may fail", reg),
 		Hint:   `Add to /etc/docker/daemon.json: {"insecure-registries":["127.0.0.1:43125","localhost:43125"]} then restart dockerd (baks init does this)`,
 	}}
 }
@@ -311,6 +323,7 @@ func checkPorts() []doctorCheck {
 		{"port agent", 43123, "service"},
 		{"port postgres", 43132, "service"},
 		{"port proxy", 43180, "service"},
+		{"port http demo", 43181, "service"},
 		{"port registry", 43125, "service"},
 		{"port dashboard", 43121, "service"},
 	}
@@ -323,6 +336,14 @@ func checkPorts() []doctorCheck {
 	if v := os.Getenv("BAKS_PROXY_PORT"); v != "" {
 		if p, err := strconv.Atoi(v); err == nil {
 			specs[3].port = p
+			if os.Getenv("BAKS_HTTP_PORT") == "" {
+				specs[4].port = p + 1
+			}
+		}
+	}
+	if v := os.Getenv("BAKS_HTTP_PORT"); v != "" {
+		if p, err := strconv.Atoi(v); err == nil {
+			specs[4].port = p
 		}
 	}
 
@@ -406,12 +427,13 @@ func checkAPIAndAgent() []doctorCheck {
 		})
 		out = append(out, doctorCheck{
 			Name: "agent", Level: levelFail,
-			Detail: "skipped — API down",
-			Hint:   "Start agent after API: go run ./cmd/agent",
+			Detail: "skipped - API down",
+			Hint:   "Start agent after API is up: baks init   (or: go run ./cmd/agent)",
 		})
 		out = append(out, doctorCheck{
 			Name: "tls mode", Level: levelFail,
-			Detail: "unknown — API down",
+			Detail: "unknown - API down",
+			Hint:   "Bring API up with baks init, then re-run doctor for TLS mode + trust tip",
 		})
 		return out
 	}
@@ -421,13 +443,14 @@ func checkAPIAndAgent() []doctorCheck {
 		out = append(out, doctorCheck{
 			Name: "api", Level: levelFail,
 			Detail: fmt.Sprintf("HTTP %d from %s/health", resp.StatusCode, api),
+			Hint:   "Check API logs under $BAKS_DATA_DIR/logs/api.log, then: baks init --force",
 		})
 	} else {
 		detail := "healthy"
 		if strings.Contains(string(body), "ok") || strings.Contains(string(body), "postgres") {
 			detail = strings.TrimSpace(string(body))
 			if len(detail) > 100 {
-				detail = detail[:100] + "…"
+				detail = detail[:100] + "..."
 			}
 		}
 		out = append(out, doctorCheck{Name: "api", Level: levelPass, Detail: detail})
@@ -436,8 +459,14 @@ func checkAPIAndAgent() []doctorCheck {
 	stResp, err := client.Get(api + "/v1/status")
 	if err != nil {
 		out = append(out,
-			doctorCheck{Name: "agent", Level: levelFail, Detail: "could not read /v1/status"},
-			doctorCheck{Name: "tls mode", Level: levelFail, Detail: "could not read /v1/status"},
+			doctorCheck{
+				Name: "agent", Level: levelFail, Detail: "could not read /v1/status",
+				Hint: "API is up but /v1/status failed - check API logs, then restart: baks init --force",
+			},
+			doctorCheck{
+				Name: "tls mode", Level: levelFail, Detail: "could not read /v1/status",
+				Hint: "Fix API status endpoint, then re-run doctor for TLS trust tip",
+			},
 		)
 		return out
 	}
@@ -451,8 +480,14 @@ func checkAPIAndAgent() []doctorCheck {
 	}
 	if err := json.NewDecoder(stResp.Body).Decode(&st); err != nil {
 		out = append(out,
-			doctorCheck{Name: "agent", Level: levelFail, Detail: "invalid /v1/status JSON"},
-			doctorCheck{Name: "tls mode", Level: levelFail, Detail: "invalid /v1/status JSON"},
+			doctorCheck{
+				Name: "agent", Level: levelFail, Detail: "invalid /v1/status JSON",
+				Hint: "API returned bad status JSON - restart API: baks init --force",
+			},
+			doctorCheck{
+				Name: "tls mode", Level: levelFail, Detail: "invalid /v1/status JSON",
+				Hint: "Restart API (baks init --force), then re-run doctor",
+			},
 		)
 		return out
 	}
@@ -478,14 +513,18 @@ func checkAPIAndAgent() []doctorCheck {
 	}
 	detail := mode
 	if st.TLSNote != "" {
-		detail += " — " + st.TLSNote
+		// Collapse em dashes from status note into ASCII for CLI copy.
+		note := strings.ReplaceAll(st.TLSNote, "\u2014", "-")
+		detail += " - " + note
 	}
 	lvl := levelPass
+	tlsHint := ""
 	if mode == "acme" {
 		lvl = levelWarn
 		detail += " (needs public DNS + inbound 80/443)"
+		tlsHint = "For day-one demos prefer BAKS_TLS_MODE=internal, or point public DNS at this host"
 	}
-	out = append(out, doctorCheck{Name: "tls mode", Level: lvl, Detail: detail})
+	out = append(out, doctorCheck{Name: "tls mode", Level: lvl, Detail: detail, Hint: tlsHint})
 
 	if st.Store != "" {
 		out = append(out, doctorCheck{Name: "store", Level: levelPass, Detail: st.Store})

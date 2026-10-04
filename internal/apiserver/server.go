@@ -22,6 +22,7 @@ type Server struct {
 	Store      *store.Store
 	BaseDomain string
 	ProxyPort  int
+	HTTPPort   int    // plaintext Caddy port when TLS is on (default proxy+1)
 	TLSMode    string // internal | off | acme
 	GitHub     GitHubConfig
 }
@@ -34,7 +35,22 @@ func New(st *store.Store, baseDomain string, proxyPort int, tlsMode string) *Ser
 		proxyPort = 43180
 	}
 	tlsMode = normalizeTLSMode(tlsMode)
-	return &Server{Store: st, BaseDomain: baseDomain, ProxyPort: proxyPort, TLSMode: tlsMode}
+	httpPort := 0
+	if v := strings.TrimSpace(os.Getenv("BAKS_HTTP_PORT")); v != "" {
+		if p, err := strconv.Atoi(v); err == nil {
+			httpPort = p
+		}
+	}
+	if httpPort == 0 && tlsMode != "off" {
+		httpPort = proxyPort + 1
+	}
+	return &Server{
+		Store:      st,
+		BaseDomain: baseDomain,
+		ProxyPort:  proxyPort,
+		HTTPPort:   httpPort,
+		TLSMode:    tlsMode,
+	}
 }
 
 func normalizeTLSMode(mode string) string {
@@ -59,14 +75,26 @@ func (s *Server) AppURL(slug string) string {
 	return fmt.Sprintf("%s://%s.%s:%d", scheme, slug, s.BaseDomain, s.ProxyPort)
 }
 
+// AppHTTPURL is the plaintext demo URL juniors can open without a cert warning.
+// Empty when TLS is off (AppURL is already HTTP) or HTTP port is disabled.
+func (s *Server) AppHTTPURL(slug string) string {
+	if s.TLSMode == "off" || s.HTTPPort <= 0 {
+		return ""
+	}
+	if s.HTTPPort == 80 {
+		return fmt.Sprintf("http://%s.%s", slug, s.BaseDomain)
+	}
+	return fmt.Sprintf("http://%s.%s:%d", slug, s.BaseDomain, s.HTTPPort)
+}
+
 func (s *Server) tlsNote() string {
 	switch s.TLSMode {
 	case "off":
-		return "TLS disabled — apps served over plain HTTP."
+		return "TLS disabled - apps served over plain HTTP."
 	case "acme":
-		return "TLS mode=acme — Caddy will attempt public Let's Encrypt. Requires public DNS pointing at this host and inbound HTTP/HTTPS. Not practical on most cloud agent VMs."
+		return "TLS mode=acme - Caddy will attempt public Let's Encrypt. Requires public DNS pointing at this host and inbound HTTP/HTTPS. Not practical on most cloud agent VMs."
 	default:
-		return "TLS mode=internal — Caddy issues certs from its local CA. Trust the agent CA (see BAKS_AGENT_HOME/caddy/data/caddy/pki/authorities/local/root.crt) or use curl -k. This is not public Let's Encrypt."
+		return "TLS mode=internal - Caddy issues certs from its local CA. Trust the agent CA (see BAKS_AGENT_HOME/caddy/data/caddy/pki/authorities/local/root.crt) or use curl -k. This is not public Let's Encrypt."
 	}
 }
 
@@ -86,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/deploys", s.handleListDeploys)
 	mux.HandleFunc("GET /v1/deploys/{id}", s.handleGetDeploy)
 	mux.HandleFunc("POST /v1/deploys", s.handleCreateDeploy)
+	mux.HandleFunc("POST /v1/deploys/example", s.handleDeployExample)
 	mux.HandleFunc("GET /v1/artifacts/{id}", s.handleGetArtifact)
 	mux.HandleFunc("GET /v1/github/status", s.handleGitHubStatus)
 	mux.HandleFunc("POST /v1/github/connect", s.handleGitHubConnect)
@@ -127,31 +156,33 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		msg = fmt.Sprintf("Agent %s on %s is connected.", agent.ID, agent.Hostname)
 	}
 	payload := map[string]any{
-		"product":       "Cloud with Baks",
-		"cli":           "baks",
-		"phase":         "teams",
-		"controlPlane":  "ok",
-		"store":         "postgres",
-		"agent":         agentState,
-		"agentInfo":     agent,
-		"proxyPort":     s.ProxyPort,
-		"baseDomain":    s.BaseDomain,
-		"tlsMode":       s.TLSMode,
-		"tlsNote":       s.tlsNote(),
-		"exampleAppURL": s.AppURL("hello"),
-		"github":        s.githubStatusPayload(),
-		"addons":        s.addonsStatusPayload(),
-		"models":        s.modelsStatusPayload(),
-		"secrets":       s.secretsStatusPayload(),
-		"metrics":       s.Store.MetricsStatusPayload(),
-		"previews":      s.policyStatusPayload(),
-		"scaling":       s.Store.ScalingStatusPayload(),
-		"rollouts":      s.Store.RolloutsStatusPayload(),
-		"teams":         s.Store.TeamsStatusPayload(),
+		"product":           "Cloud with Baks",
+		"cli":               "baks",
+		"phase":             "teams",
+		"controlPlane":      "ok",
+		"store":             "postgres",
+		"agent":             agentState,
+		"agentInfo":         agent,
+		"proxyPort":         s.ProxyPort,
+		"httpPort":          s.HTTPPort,
+		"baseDomain":        s.BaseDomain,
+		"tlsMode":           s.TLSMode,
+		"tlsNote":           s.tlsNote(),
+		"exampleAppURL":     s.AppURL("hello"),
+		"exampleAppHTTPURL": s.AppHTTPURL("hello"),
+		"github":            s.githubStatusPayload(),
+		"addons":            s.addonsStatusPayload(),
+		"models":            s.modelsStatusPayload(),
+		"secrets":           s.secretsStatusPayload(),
+		"metrics":           s.Store.MetricsStatusPayload(),
+		"previews":          s.policyStatusPayload(),
+		"scaling":           s.Store.ScalingStatusPayload(),
+		"rollouts":          s.Store.RolloutsStatusPayload(),
+		"teams":             s.Store.TeamsStatusPayload(),
 		"auth": map[string]any{
 			"required":     s.authRequired(),
 			"defaultToken": store.DefaultAPIToken,
-			"note":         "Pass Authorization: Bearer <token>. Soft mode maps unauthenticated local calls to dev@localhost / personal.",
+			"note":         "Pass Authorization: Bearer <token>. Soft mode maps unauthenticated local calls to dev@localhost / personal. Dashboard requires an explicit Sign in.",
 		},
 		"message": msg,
 	}
@@ -204,7 +235,55 @@ func (s *Server) publicApp(app *store.App) *store.App {
 	out := *app
 	out.Env = s.Store.StripSecretKeys(app.ID, app.Env)
 	out.PreviousEnv = s.Store.StripSecretKeys(app.ID, app.PreviousEnv)
+	if out.Slug != "" {
+		if out.URL == "" {
+			out.URL = s.AppURL(out.Slug)
+		}
+		if httpURL := s.AppHTTPURL(out.Slug); httpURL != "" {
+			out.HTTPURL = httpURL
+		}
+	}
+	if len(out.Services) > 0 {
+		svcs := make([]store.AppService, len(out.Services))
+		copy(svcs, out.Services)
+		for i := range svcs {
+			if !svcs[i].Public {
+				continue
+			}
+			routeSlug := out.Slug
+			if svcs[i].Name != "" && !svcs[i].Primary {
+				routeSlug = out.Slug + "-" + svcs[i].Name
+			}
+			if svcs[i].URL == "" {
+				svcs[i].URL = s.AppURL(routeSlug)
+			}
+			if httpURL := s.AppHTTPURL(routeSlug); httpURL != "" {
+				svcs[i].HTTPURL = httpURL
+			}
+		}
+		out.Services = svcs
+	}
 	return &out
+}
+
+func (s *Server) publicDeploy(d store.Deploy) store.Deploy {
+	slug := ""
+	if app, ok := s.Store.GetApp(d.AppID); ok && app != nil {
+		slug = app.Slug
+	}
+	if slug == "" && d.AppName != "" {
+		slug = slugify(d.AppName)
+	}
+	if slug == "" {
+		return d
+	}
+	if d.URL == "" {
+		d.URL = s.AppURL(slug)
+	}
+	if httpURL := s.AppHTTPURL(slug); httpURL != "" {
+		d.HTTPURL = httpURL
+	}
+	return d
 }
 
 func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
@@ -457,7 +536,7 @@ func (s *Server) handleListDeploys(w http.ResponseWriter, r *http.Request) {
 	filtered := make([]store.Deploy, 0, len(deploys))
 	for _, d := range deploys {
 		if allowed[d.AppID] {
-			filtered = append(filtered, d)
+			filtered = append(filtered, s.publicDeploy(d))
 		}
 	}
 	hint := ""
@@ -483,7 +562,7 @@ func (s *Server) handleGetDeploy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, d)
+	writeJSON(w, http.StatusOK, s.publicDeploy(*d))
 }
 
 func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {

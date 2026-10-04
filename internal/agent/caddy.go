@@ -143,6 +143,21 @@ func (p *Proxy) AppURL(slug string) string {
 	return p.hostURL(fmt.Sprintf("%s.%s", slug, p.baseDomain))
 }
 
+// AppHTTPURL returns the plaintext HTTP demo URL (no browser cert warning).
+// Empty when TLS is off (AppURL is already HTTP) or when no HTTP port is configured.
+func (p *Proxy) AppHTTPURL(slug string) string {
+	if p.tlsMode == TLSModeOff || p.httpPort <= 0 {
+		return ""
+	}
+	host := fmt.Sprintf("%s.%s", slug, p.baseDomain)
+	if p.httpPort == 80 {
+		return fmt.Sprintf("http://%s", host)
+	}
+	return fmt.Sprintf("http://%s:%d", host, p.httpPort)
+}
+
+func (p *Proxy) HTTPPort() int { return p.httpPort }
+
 func (p *Proxy) hostURL(host string) string {
 	scheme := "http"
 	if p.tlsMode != TLSModeOff {
@@ -260,6 +275,12 @@ func (p *Proxy) writeCaddyfileLocked() error {
 		}
 		b.WriteString("\trespond \"Cloud with Baks edge — deploy an app with baks deploy\" 200\n")
 		b.WriteString("}\n\n")
+		// Explicit HTTP landing so juniors can open without a cert scare.
+		if p.httpPort > 0 {
+			b.WriteString(fmt.Sprintf("http://%s:%d {\n", p.baseDomain, p.httpPort))
+			b.WriteString("\trespond \"Cloud with Baks edge — deploy an app with baks deploy\" 200\n")
+			b.WriteString("}\n\n")
+		}
 	}
 
 	slugs := make([]string, 0, len(p.routes))
@@ -301,11 +322,22 @@ func (p *Proxy) siteBlock(host string, hostPorts []int) string {
 		b.WriteString(fmt.Sprintf("%s {\n", host))
 		b.WriteString(proxyLine)
 		b.WriteString("}\n\n")
+		if p.httpPort > 0 {
+			b.WriteString(fmt.Sprintf("http://%s:%d {\n", host, p.httpPort))
+			b.WriteString(proxyLine)
+			b.WriteString("}\n\n")
+		}
 	default:
 		b.WriteString(fmt.Sprintf("%s {\n", host))
 		b.WriteString("\ttls internal\n")
 		b.WriteString(proxyLine)
 		b.WriteString("}\n\n")
+		// Parallel HTTP site for demo browsing without trusting the local CA.
+		if p.httpPort > 0 {
+			b.WriteString(fmt.Sprintf("http://%s:%d {\n", host, p.httpPort))
+			b.WriteString(proxyLine)
+			b.WriteString("}\n\n")
+		}
 	}
 	return b.String()
 }

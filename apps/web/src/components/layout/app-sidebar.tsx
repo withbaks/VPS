@@ -35,12 +35,16 @@ export function AppSidebar({
       </div>
 
       <Button
+        type="button"
         variant="outline"
         className="h-8 justify-between rounded-md border-hairline-strong bg-card px-2.5 text-xs text-muted-foreground"
         onClick={onSearchOpen}
+        aria-label="Open command palette"
+        aria-haspopup="dialog"
+        aria-keyshortcuts="Meta+K Control+K"
       >
         <span className="inline-flex items-center gap-2">
-          <SearchIcon className="size-3.5" />
+          <SearchIcon className="size-3.5" aria-hidden="true" />
           Search
         </span>
         <kbd className="font-mono text-[10px] tracking-wide text-muted-foreground">
@@ -48,7 +52,10 @@ export function AppSidebar({
         </kbd>
       </Button>
 
-      <nav className="flex-1 space-y-5 overflow-y-auto pb-4">
+      <nav
+        aria-label="Primary"
+        className="flex-1 space-y-5 overflow-y-auto pb-4"
+      >
         {navGroups.map((group) => (
           <div key={group.title}>
             <p className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
@@ -65,6 +72,7 @@ export function AppSidebar({
                   <li key={item.href}>
                     <Link
                       href={item.href}
+                      aria-current={active ? "page" : undefined}
                       className={cn(
                         "flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors",
                         active
@@ -72,7 +80,7 @@ export function AppSidebar({
                           : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
                       )}
                     >
-                      <item.icon className="size-3.5 shrink-0" />
+                      <item.icon className="size-3.5 shrink-0" aria-hidden="true" />
                       <span>{item.title}</span>
                     </Link>
                   </li>
