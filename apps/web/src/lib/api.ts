@@ -5,6 +5,85 @@ const API_BASE =
       "http://127.0.0.1:43122"
     : "/api/baks";
 
+const AUTH_TOKEN_KEY = "baks_api_token";
+const AUTH_TEAM_KEY = "baks_team";
+const AUTH_EMAIL_KEY = "baks_email";
+
+export type AuthUser = {
+  id: string;
+  email: string;
+  name: string;
+  githubLogin?: string;
+};
+
+export type TeamRecord = {
+  id: string;
+  name: string;
+  slug: string;
+  role?: string;
+  createdAt?: string;
+};
+
+export type TeamMember = {
+  teamId: string;
+  userId: string;
+  role: string;
+  email?: string;
+  name?: string;
+  createdAt?: string;
+};
+
+export function getStoredToken(): string {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(AUTH_TOKEN_KEY) || "";
+}
+
+export function getStoredTeam(): string {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(AUTH_TEAM_KEY) || "";
+}
+
+export function getStoredEmail(): string {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(AUTH_EMAIL_KEY) || "";
+}
+
+export function setAuthSession(token: string, email: string, team?: string) {
+  if (typeof window === "undefined") return;
+  localStorage.setItem(AUTH_TOKEN_KEY, token);
+  localStorage.setItem(AUTH_EMAIL_KEY, email);
+  if (team) localStorage.setItem(AUTH_TEAM_KEY, team);
+}
+
+export function setStoredTeam(team: string) {
+  if (typeof window === "undefined") return;
+  localStorage.setItem(AUTH_TEAM_KEY, team);
+}
+
+export function clearAuthSession() {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem(AUTH_TOKEN_KEY);
+  localStorage.removeItem(AUTH_EMAIL_KEY);
+  localStorage.removeItem(AUTH_TEAM_KEY);
+}
+
+function authHeaders(extra?: HeadersInit): HeadersInit {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  if (extra) {
+    const e = new Headers(extra);
+    e.forEach((v, k) => {
+      headers[k] = v;
+    });
+  }
+  const token = getStoredToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const team = getStoredTeam();
+  if (team) headers["X-Baks-Team"] = team;
+  return headers;
+}
+
 export type AppService = {
   name: string;
   path?: string;
@@ -119,8 +198,20 @@ export type AddonRecord = {
   message?: string;
   envKey?: string;
   urlMasked?: string;
+  endpointInternal?: string;
+  endpointHost?: string;
+  endpointPublic?: string;
+  routeSlug?: string;
   createdAt?: string;
   updatedAt?: string;
+};
+
+export type ModelRecord = AddonRecord & {
+  endpointInternal?: string;
+  endpointHost?: string;
+  endpointPublic?: string;
+  demo?: boolean;
+  note?: string;
 };
 
 export type AddonCredentials = {
@@ -200,6 +291,13 @@ export type PlatformStatus = {
   exampleAppURL?: string;
   github?: GitHubStatus;
   addons?: { count?: number; running?: number; byType?: Record<string, number>; note?: string };
+  models?: {
+    count?: number;
+    running?: number;
+    envKey?: string;
+    demo?: boolean;
+    note?: string;
+  };
   secrets?: { configured?: boolean; cipher?: string; keySource?: string; note?: string };
   metrics?: MetricsStatus;
   previews?: {
@@ -228,17 +326,99 @@ export type PlatformStatus = {
     activeRolling?: number;
     note?: string;
   };
+  teams?: {
+    users?: number;
+    teams?: number;
+    memberships?: number;
+    defaultTeam?: string;
+    defaultEmail?: string;
+    note?: string;
+  };
+  auth?: {
+    required?: boolean;
+    defaultToken?: string;
+    note?: string;
+  };
+  currentUser?: AuthUser;
+  currentTeam?: TeamRecord;
+  currentRole?: string;
 };
 
 async function getJSON<T>(path: string): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     cache: "no-store",
-    headers: { Accept: "application/json" },
+    headers: authHeaders(),
   });
   if (!res.ok) {
     throw new Error(`API ${path} failed: ${res.status} ${res.statusText}`);
   }
   return res.json() as Promise<T>;
+}
+
+export async function devLogin(email: string, name?: string) {
+  const res = await fetch(`${API_BASE}/v1/auth/dev-login`, {
+    method: "POST",
+    cache: "no-store",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ email, name }),
+  });
+  const body = await res.text();
+  if (!res.ok) {
+    let message = body || `login failed: ${res.status}`;
+    try {
+      const parsed = JSON.parse(body) as { error?: string };
+      if (parsed.error) message = parsed.error;
+    } catch {
+      /* plain */
+    }
+    throw new Error(message);
+  }
+  const data = JSON.parse(body) as {
+    user: AuthUser;
+    token: string;
+    team: TeamRecord;
+    teams: TeamRecord[];
+    note?: string;
+  };
+  setAuthSession(data.token, data.user.email, data.team?.slug);
+  return data;
+}
+
+export async function fetchMe() {
+  return getJSON<{
+    user: AuthUser;
+    team?: TeamRecord;
+    role?: string;
+    teams: TeamRecord[];
+    explicit?: boolean;
+  }>("/v1/auth/me");
+}
+
+export async function fetchTeams() {
+  return getJSON<{ teams: TeamRecord[]; current?: TeamRecord; role?: string }>(
+    "/v1/teams",
+  );
+}
+
+export async function createTeam(name: string) {
+  return postJSON<{ team: TeamRecord }>("/v1/teams", { name });
+}
+
+export async function fetchTeamMembers(teamIdOrSlug: string) {
+  return getJSON<{ members: TeamMember[] }>(
+    `/v1/teams/${encodeURIComponent(teamIdOrSlug)}/members`,
+  );
+}
+
+export async function inviteTeamMember(
+  teamIdOrSlug: string,
+  email: string,
+  role = "member",
+) {
+  return postJSON<{ member: TeamMember; note?: string }>(
+    `/v1/teams/${encodeURIComponent(teamIdOrSlug)}/members`,
+    { email, role },
+  );
 }
 
 export function getApiBase() {
@@ -269,7 +449,7 @@ export async function fetchAppLogs(
   if (service) q.set("service", service);
   const res = await fetch(
     `${API_BASE}/v1/apps/${encodeURIComponent(appIdOrSlug)}/logs?${q}`,
-    { cache: "no-store" },
+    { cache: "no-store", headers: authHeaders() },
   );
   const text = await res.text();
   if (!res.ok) {
@@ -301,7 +481,7 @@ export async function fetchAppLogs(
 export async function rollbackApp(appIdOrSlug: string) {
   const res = await fetch(
     `${API_BASE}/v1/apps/${encodeURIComponent(appIdOrSlug)}/rollback`,
-    { method: "POST", cache: "no-store" },
+    { method: "POST", cache: "no-store", headers: authHeaders() },
   );
   const body = await res.text();
   if (!res.ok) {
@@ -327,7 +507,7 @@ export async function scaleApp(
     {
       method: "POST",
       cache: "no-store",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         replicas,
         ...(service ? { service } : {}),
@@ -358,7 +538,7 @@ export async function attachDomain(appIdOrSlug: string, hostname: string) {
     {
       method: "POST",
       cache: "no-store",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ hostname }),
     },
   );
@@ -385,7 +565,7 @@ async function postJSON<T>(path: string, payload: unknown): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     method: "POST",
     cache: "no-store",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
   });
   const body = await res.text();
@@ -424,6 +604,7 @@ export async function disconnectGitHub() {
   const res = await fetch(`${API_BASE}/v1/github/connect`, {
     method: "DELETE",
     cache: "no-store",
+    headers: authHeaders(),
   });
   if (!res.ok) {
     const body = await res.text();
@@ -462,17 +643,89 @@ export async function fetchAddons() {
   return getJSON<{ addons: AddonRecord[] }>("/v1/addons");
 }
 
-export async function createAddon(type: "postgres" | "redis", name?: string) {
+export async function createAddon(
+  type: "postgres" | "redis" | "model",
+  name?: string,
+) {
   return postJSON<{ addon: AddonRecord; note?: string }>("/v1/addons", {
     type,
     name: name || type,
   });
 }
 
+export async function fetchModels() {
+  return getJSON<{ models: ModelRecord[]; note?: string }>("/v1/models");
+}
+
+export async function createModel(name?: string) {
+  return postJSON<{ model: ModelRecord; note?: string }>("/v1/models", {
+    name: name || "model",
+  });
+}
+
+export async function stopModel(idOrSlug: string) {
+  const res = await fetch(
+    `${API_BASE}/v1/models/${encodeURIComponent(idOrSlug)}`,
+    { method: "DELETE", cache: "no-store", headers: authHeaders() },
+  );
+  const body = await res.text();
+  if (!res.ok) {
+    let message = body || `stop failed: ${res.status}`;
+    try {
+      const parsed = JSON.parse(body) as { error?: string };
+      if (parsed.error) message = parsed.error;
+    } catch {
+      /* plain */
+    }
+    throw new Error(message);
+  }
+  return JSON.parse(body) as { model: ModelRecord; note?: string };
+}
+
+export async function fetchAppModels(appIdOrSlug: string) {
+  return getJSON<{
+    models: Array<{
+      appId: string;
+      modelId: string;
+      envKey: string;
+      model?: ModelRecord;
+    }>;
+  }>(`/v1/apps/${encodeURIComponent(appIdOrSlug)}/models`);
+}
+
+export async function attachModel(appIdOrSlug: string, modelId: string) {
+  return postJSON<{
+    attachment: unknown;
+    envKey?: string;
+    note?: string;
+    restart?: DeployRecord;
+    model?: ModelRecord;
+  }>(`/v1/apps/${encodeURIComponent(appIdOrSlug)}/models`, { modelId });
+}
+
+export async function detachModel(appIdOrSlug: string, modelId: string) {
+  const res = await fetch(
+    `${API_BASE}/v1/apps/${encodeURIComponent(appIdOrSlug)}/models/${encodeURIComponent(modelId)}`,
+    { method: "DELETE", cache: "no-store", headers: authHeaders() },
+  );
+  const body = await res.text();
+  if (!res.ok) {
+    let message = body || `detach failed: ${res.status}`;
+    try {
+      const parsed = JSON.parse(body) as { error?: string };
+      if (parsed.error) message = parsed.error;
+    } catch {
+      /* plain */
+    }
+    throw new Error(message);
+  }
+  return JSON.parse(body) as { detached: boolean; restart?: DeployRecord };
+}
+
 export async function destroyAddon(idOrSlug: string) {
   const res = await fetch(
     `${API_BASE}/v1/addons/${encodeURIComponent(idOrSlug)}`,
-    { method: "DELETE", cache: "no-store" },
+    { method: "DELETE", cache: "no-store", headers: authHeaders() },
   );
   const body = await res.text();
   if (!res.ok) {
@@ -511,7 +764,7 @@ export async function attachAddon(appIdOrSlug: string, addonId: string) {
 export async function detachAddon(appIdOrSlug: string, addonId: string) {
   const res = await fetch(
     `${API_BASE}/v1/apps/${encodeURIComponent(appIdOrSlug)}/addons/${encodeURIComponent(addonId)}`,
-    { method: "DELETE", cache: "no-store" },
+    { method: "DELETE", cache: "no-store", headers: authHeaders() },
   );
   const body = await res.text();
   if (!res.ok) {
@@ -554,7 +807,7 @@ export async function setAppSecret(
 export async function unsetAppSecret(appIdOrSlug: string, key: string) {
   const res = await fetch(
     `${API_BASE}/v1/apps/${encodeURIComponent(appIdOrSlug)}/secrets/${encodeURIComponent(key)}`,
-    { method: "DELETE", cache: "no-store" },
+    { method: "DELETE", cache: "no-store", headers: authHeaders() },
   );
   const body = await res.text();
   if (!res.ok) {
@@ -604,7 +857,7 @@ export async function fetchPolicy() {
 export async function destroyPreview(idOrSlug: string) {
   const res = await fetch(
     `${API_BASE}/v1/previews/${encodeURIComponent(idOrSlug)}`,
-    { method: "DELETE", cache: "no-store" },
+    { method: "DELETE", cache: "no-store", headers: authHeaders() },
   );
   const body = await res.text();
   if (!res.ok) {

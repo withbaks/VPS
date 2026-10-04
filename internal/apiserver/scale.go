@@ -10,7 +10,10 @@ func (s *Server) registerScaleRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) handleScaleApp(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
+	checked, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if checked == nil {
+		return
+	}
 	var body struct {
 		Replicas int    `json:"replicas"`
 		Service  string `json:"service"`
@@ -19,7 +22,7 @@ func (s *Server) handleScaleApp(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
-	d, app, err := s.Store.ScaleApp(id, body.Replicas, body.Service)
+	d, app, err := s.Store.ScaleApp(checked.ID, body.Replicas, body.Service)
 	if err != nil {
 		status := http.StatusBadRequest
 		if err.Error() == "app not found" {

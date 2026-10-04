@@ -7,9 +7,13 @@ const API_BASE =
 
 async function proxy(req: NextRequest, path: string[]) {
   const target = `${API_BASE}/${path.join("/")}${req.nextUrl.search}`;
-  const headers: HeadersInit = {
+  const headers: Record<string, string> = {
     Accept: req.headers.get("Accept") || "*/*",
   };
+  const auth = req.headers.get("Authorization");
+  if (auth) headers.Authorization = auth;
+  const team = req.headers.get("X-Baks-Team");
+  if (team) headers["X-Baks-Team"] = team;
   const init: RequestInit = {
     method: req.method,
     headers,
@@ -19,9 +23,9 @@ async function proxy(req: NextRequest, path: string[]) {
   if (req.method !== "GET" && req.method !== "HEAD") {
     const ct = req.headers.get("Content-Type");
     if (ct) {
-      (headers as Record<string, string>)["Content-Type"] = ct;
+      headers["Content-Type"] = ct;
     } else {
-      (headers as Record<string, string>)["Content-Type"] = "application/json";
+      headers["Content-Type"] = "application/json";
     }
     init.body = await req.text();
   }
@@ -75,6 +79,11 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
 }
 
 export async function DELETE(req: NextRequest, ctx: RouteContext) {
+  const { path } = await ctx.params;
+  return proxy(req, path);
+}
+
+export async function PUT(req: NextRequest, ctx: RouteContext) {
   const { path } = await ctx.params;
   return proxy(req, path);
 }

@@ -1,27 +1,29 @@
 # Cloud with Baks
 
-Self-hosted personal PaaS for your VPS. Ship side projects with `baks deploy` from a **local directory**, a **`baks.toml` multi-service app**, or a **linked GitHub repo**, get reachable **HTTPS** URL(s), **scale to N replicas** on one host, ship **rolling deploys** (health-gated, one replica at a time), open **ephemeral preview deploys** for PRs (`pr-12-myapp`), attach **managed Postgres / Redis** sidecars, store **encrypted secrets**, see **basic CPU / memory / restart metrics**, keep metadata in Postgres, roll back, and tail per-service logs.
+Self-hosted personal PaaS for your VPS. Ship side projects with `baks deploy` from a **local directory**, a **`baks.toml` multi-service app**, or a **linked GitHub repo**, get reachable **HTTPS** URL(s), **scale to N replicas** on one host, ship **rolling deploys** (health-gated, one replica at a time), open **ephemeral preview deploys** for PRs (`pr-12-myapp`), attach **managed Postgres / Redis** sidecars, host **open-source model services** (`MODEL_URL`), collaborate with **multi-user teams**, store **encrypted secrets**, see **basic CPU / memory / restart metrics**, keep metadata in Postgres, roll back, and tail per-service logs.
 
 **Brand:** Cloud with Baks (`cloudwithbaks`)  
 **CLI:** `baks`
 
-This slice adds **richer rollouts** (`--strategy rolling|recreate`, progress `updated/total`, health-gated abort) on top of single-host horizontal scaling, preview deploys, metrics, encrypted secrets, multi-service apps, managed addons, GitHub, TLS, and rollback.
+This slice adds **multi-user / teams** (users, owner/member roles, team-scoped apps & addons, API tokens, `baks login` / `baks team`) on top of model hosting, rollouts, scaling, previews, metrics, secrets, multi-service apps, addons, GitHub, TLS, and rollback.
 
 ## Layout
 
 ```
 apps/web           Next.js dashboard
 cmd/api            Go control-plane HTTP API
-cmd/baks           Go CLI (`baks deploy|scale|preview|policy|addon|secret|metrics|github|…`)
-cmd/agent          Go VPS agent (build/run/scale/destroy + Docker + Caddy + addons + metrics)
-internal/store     Postgres desired-state store (apps, previews, policy, deploys, …)
+cmd/baks           Go CLI (`baks login|team|deploy|scale|preview|policy|addon|model|secret|metrics|github|…`)
+cmd/agent          Go VPS agent (build/run/scale/destroy + Docker + Caddy + addons + models + metrics)
+internal/store     Postgres desired-state store (users, teams, apps, previews, policy, deploys, …)
 internal/secretdata AES-256-GCM box + BAKS_SECRETS_KEY loading
 internal/manifest  baks.toml / baks.yaml parser
 internal/apiserver HTTP handlers
 internal/github    OAuth / PAT / webhook / fixture helpers
-internal/agent     Build / run / rollback / destroy / proxy / addon reconciliation
+internal/agent     Build / run / rollback / destroy / proxy / addon + model reconciliation
 examples/hello     Sample single-service app (also fixture repo)
 examples/data-demo Sample app that probes DATABASE_URL + REDIS_URL
+examples/chat-demo Sample app that chats via MODEL_URL
+examples/model-stub Demo OpenAI-compatible inference stub (CPU-friendly; no large weights)
 examples/shop      Multi-service FE+API demo (baks.toml)
 docker-compose.yml Local control-plane Postgres (port 43132)
 ```
@@ -271,7 +273,125 @@ export BAKS_SECRETS_KEY="$(openssl rand -hex 32)"
 
 Losing the key makes existing ciphertext unreadable. Back up `BAKS_SECRETS_KEY` (or `secrets.key`) with the same care as the Postgres volume. Multi-node key distribution / external KMS are out of scope for this slice.
 
-Merge order into containers at deploy/restart: **plain env → secrets → addon URLs** → agent defaults (`PORT`) → multi-service sibling `*_URL`.
+Merge order into containers at deploy/restart: **plain env → secrets → addon/model URLs** → agent defaults (`PORT`) → multi-service sibling `*_URL`.
+
+## Open-source model hosting
+
+First-class model services (same sidecar pattern as addons). Create a service, get internal + public endpoints, attach to an app to inject `MODEL_URL`.
+
+**Demo vs production:** the default image is `baks-model-stub:local` — a tiny **OpenAI-compatible stub** built from `examples/model-stub`. It answers `/v1/chat/completions` without downloading multi‑GB weights, which fits CPU-only / disk-limited VMs. For real models later, swap the sidecar image for Ollama / vLLM (GPU optional).
+
+```bash
+baks model create --name demo
+# wait until status=running
+baks model list
+baks model url demo
+# public:  https://model-demo.localhost:43180
+# internal (injected): http://baks-addon-demo:8080
+
+baks deploy --name chat --dir examples/chat-demo
+baks model attach --app chat --model demo
+
+curl -k https://chat.localhost:43180/api/status
+curl -k -X POST https://chat.localhost:43180/api/chat \
+  -H 'content-type: application/json' \
+  -d '{"message":"Hello from Cloud with Baks"}'
+
+# Directly hit the model endpoint:
+curl -k https://model-demo.localhost:43180/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -d '{"model":"baks-demo-tiny","messages":[{"role":"user","content":"hi"}]}'
+
+baks model stop demo
+```
+
+Dashboard: **Model hosting** — create / attach / stop.
+
+Set `BAKS_MODEL_STUB_DIR` if the agent should build the stub from a non-default path (defaults to `examples/model-stub` / `/workspace/examples/model-stub`).
+
+## Multi-user / teams
+
+Basic multi-tenant access for a personal PaaS — not enterprise IAM.
+
+- **Users** via dev email login (`POST /v1/auth/dev-login`) or an API token
+- **Teams** with `owner` / `member` roles
+- **Apps, addons, and models** scoped to the active team (`X-Baks-Team`)
+- **API tokens** for the CLI (`Authorization: Bearer …`)
+- Existing single-user data migrates into the seeded **personal** team (`dev@localhost`)
+
+```bash
+# Soft mode (default): unauthenticated local calls map to personal / dev@localhost.
+# Explicit login for isolation demos:
+baks login --email alice@example.com
+baks team create Acme
+baks deploy --name alice-app --dir examples/hello
+
+baks login --email bob@example.com
+baks team create BobCo
+baks deploy --name bob-app --dir examples/hello
+
+# Alice cannot see Bob's apps:
+baks login --email alice@example.com
+baks team use acme
+baks status   # only Acme resources
+
+# Invite Bob into Acme:
+baks team invite bob@example.com --role member
+# Bob: baks login --email bob@example.com && baks team use acme
+```
+
+Well-known local token for the seeded user: `baks_dev_token_local_default`  
+(`baks login --token baks_dev_token_local_default`)
+
+Set `BAKS_AUTH_REQUIRED=true` to reject unauthenticated API calls (agent + webhooks + health stay open).
+
+Dashboard: **Teams** — sign in, switch team, create team, invite members. Status phase is `teams`.
+
+### Teams smoke (Docker-backed)
+
+Prereqs: Docker daemon, Compose Postgres, API, agent, and Caddy running (see [Run locally](#run-locally-end-to-end)). This proves team isolation **and** a real `baks deploy` URL (not API-only).
+
+```bash
+export BAKS_API_URL=http://127.0.0.1:43122
+export BAKS_DATABASE_URL='postgres://baks:baks@127.0.0.1:43132/baks?sslmode=disable'
+
+# Alice / Acme
+export BAKS_CONFIG=/tmp/baks-alice.json
+go run ./cmd/baks login --email alice@example.com --name Alice
+go run ./cmd/baks team create Acme
+go run ./cmd/baks deploy --name alice-app --dir examples/hello
+# expect Live: https://alice-app.localhost:43180
+
+# Bob / BobCo
+export BAKS_CONFIG=/tmp/baks-bob.json
+go run ./cmd/baks login --email bob@example.com --name Bob
+go run ./cmd/baks team create BobCo
+go run ./cmd/baks deploy --name bob-app --dir examples/hello
+# expect Live: https://bob-app.localhost:43180
+
+# Isolation (API)
+curl -s -H "Authorization: Bearer $(jq -r .token /tmp/baks-alice.json)" -H "X-Baks-Team: acme" \
+  http://127.0.0.1:43122/v1/apps   # alice-app only
+curl -s -H "Authorization: Bearer $(jq -r .token /tmp/baks-bob.json)" -H "X-Baks-Team: bobco" \
+  http://127.0.0.1:43122/v1/apps   # bob-app only
+curl -s -H "Authorization: Bearer $(jq -r .token /tmp/baks-alice.json)" -H "X-Baks-Team: bobco" \
+  http://127.0.0.1:43122/v1/apps   # {"error":"not a member of that team"}
+
+# Live HTTPS (internal CA)
+CA=$BAKS_AGENT_HOME/caddy/data/caddy/pki/authorities/local/root.crt
+# default BAKS_AGENT_HOME=/tmp/baks-agent
+curl --cacert "${CA:-/tmp/baks-agent/caddy/data/caddy/pki/authorities/local/root.crt}" \
+  https://alice-app.localhost:43180/
+curl --cacert "${CA:-/tmp/baks-agent/caddy/data/caddy/pki/authorities/local/root.crt}" \
+  https://bob-app.localhost:43180/
+
+# Invite
+export BAKS_CONFIG=/tmp/baks-alice.json
+go run ./cmd/baks team invite bob@example.com --role member
+export BAKS_CONFIG=/tmp/baks-bob.json
+go run ./cmd/baks team use acme
+# Bob now lists alice-app on Acme
+```
 
 ## Managed Postgres + Redis addons
 
@@ -372,7 +492,8 @@ go run ./cmd/api
 
 Health: [http://127.0.0.1:43122/health](http://127.0.0.1:43122/health)  
 Status: [http://127.0.0.1:43122/v1/status](http://127.0.0.1:43122/v1/status)  
-Addons: [http://127.0.0.1:43122/v1/addons](http://127.0.0.1:43122/v1/addons)
+Addons: [http://127.0.0.1:43122/v1/addons](http://127.0.0.1:43122/v1/addons)  
+Models: [http://127.0.0.1:43122/v1/models](http://127.0.0.1:43122/v1/models)
 
 ### 3. VPS agent
 
@@ -380,7 +501,7 @@ Addons: [http://127.0.0.1:43122/v1/addons](http://127.0.0.1:43122/v1/addons)
 go run ./cmd/agent
 ```
 
-Starts Caddy with HTTPS on `:43180` (internal CA), claims deploy/rollback/restart jobs, reconciles addon sidecars, serves logs on `:43123`.
+Starts Caddy with HTTPS on `:43180` (internal CA), claims deploy/rollback/restart jobs, reconciles addon + model sidecars, serves logs on `:43123`.
 
 ### 4. Dashboard
 
@@ -416,6 +537,19 @@ When it finishes:
 
 ```text
 Live: https://data.localhost:43180
+```
+
+### 6b. Model hosting + chat demo
+
+```bash
+go run ./cmd/baks model create --name demo
+# wait until baks model list shows running
+go run ./cmd/baks deploy --name chat --dir examples/chat-demo
+go run ./cmd/baks model attach --app chat --model demo
+curl -k https://model-demo.localhost:43180/v1/models
+curl -k -X POST https://chat.localhost:43180/api/chat \
+  -H 'content-type: application/json' \
+  -d '{"message":"ping"}'
 ```
 
 ### 7. Classic hello deploy (still works)
@@ -477,7 +611,10 @@ go run ./cmd/baks logs --name hello --tail 50
 | Container run + `--restart unless-stopped` | Real |
 | Env vars | Real (`--env KEY=VALUE`) |
 | Managed Postgres / Redis addons | Real (sidecars on `baks-net`, inject `DATABASE_URL` / `REDIS_URL`) |
+| Open-source model hosting | Real (demo OpenAI-compatible stub image; inject `MODEL_URL`; public Caddy route). Full-weight Ollama/vLLM/GPU is optional/later — documented honestly as demo vs production. |
+| Multi-user / teams | Real (users, teams, owner/member, API tokens, team-scoped apps/addons/models; soft auth for local demos) |
 | Multi-service apps (`baks.toml`) | Real (per-service build/run, private DNS aliases, public Caddy routes) |
+| SSO / SAML / fine-grained RBAC / billing / audit product | **Out of scope** |
 | Health check | Real (image `HEALTHCHECK` + agent HTTP probe) |
 | Caddy reverse proxy | Real **HTTPS** on `:43180` (internal CA by default) |
 | Base domain / custom domain stub | Real |
@@ -498,7 +635,8 @@ make api
 make agent
 make web
 make cli ARGS='addon create postgres --name appdb'
-make cli ARGS='deploy --name data --dir examples/data-demo'
+make cli ARGS='model create --name demo'
+make cli ARGS='deploy --name chat --dir examples/chat-demo'
 ```
 
 ## Environment
@@ -523,4 +661,9 @@ make cli ARGS='deploy --name data --dir examples/data-demo'
 | `BAKS_HTTP_PORT` | `43181` | Caddy HTTP (when TLS on) |
 | `BAKS_BASE_DOMAIN` | `localhost` | App hostnames (`*.localhost`) |
 | `BAKS_TLS_MODE` | `internal` | `internal` \| `off` \| `acme` |
+| `BAKS_MODEL_STUB_DIR` | `examples/model-stub` (auto-discover) | Agent — build context for demo model image |
+| `BAKS_AUTH_REQUIRED` | `false` | API — when `true`, require Bearer token (agent/webhooks/health stay public) |
+| `BAKS_API_TOKEN` | _(empty)_ | CLI — overrides `~/.config/baks/config.json` token |
+| `BAKS_TEAM` | _(empty)_ | CLI — overrides config team (`X-Baks-Team`) |
+| `BAKS_CONFIG` | `~/.config/baks/config.json` | CLI — config path |
 | `NEXT_PUBLIC_BAKS_API_URL` | `http://127.0.0.1:43122` | Dashboard (display + OAuth start) |

@@ -36,14 +36,17 @@ func (s *Server) handleAgentMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAppMetrics(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
+	app, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if app == nil {
+		return
+	}
 	limit := 60
 	if v := r.URL.Query().Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			limit = n
 		}
 	}
-	series, err := s.Store.ListAppMetrics(id, limit)
+	series, err := s.Store.ListAppMetrics(app.ID, limit)
 	if err != nil {
 		status := http.StatusBadRequest
 		if err.Error() == "app not found" {
@@ -53,7 +56,7 @@ func (s *Server) handleAppMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"app":     id,
+		"app":     app.Slug,
 		"series":  series,
 		"metrics": s.Store.MetricsStatusPayload(),
 		"note":    "Basic CPU / memory / restart metrics from the VPS agent (Docker stats).",
@@ -61,7 +64,11 @@ func (s *Server) handleAppMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListAllMetrics(w http.ResponseWriter, r *http.Request) {
-	apps, err := s.Store.ListApps()
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return
+	}
+	apps, err := s.Store.ListAppsByTeam(auth.Team.ID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

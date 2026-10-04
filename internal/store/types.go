@@ -29,6 +29,7 @@ type App struct {
 	Slug                string            `json:"slug"`
 	Status              string            `json:"status"`
 	Kind                string            `json:"kind,omitempty"` // production | preview
+	TeamID              string            `json:"teamId,omitempty"`
 	URL                 string            `json:"url,omitempty"`
 	Port                int               `json:"port"`
 	HostPort            int               `json:"hostPort,omitempty"`
@@ -38,9 +39,9 @@ type App struct {
 	Image               string            `json:"image,omitempty"`
 	PreviousImage       string            `json:"previousImage,omitempty"`
 	Container           string            `json:"container,omitempty"`
-	Replicas            int               `json:"replicas"`                    // desired container replicas (single-service; default 1)
-	ReplicaPorts        []int             `json:"replicaPorts,omitempty"`      // host ports for LB upstreams
-	Containers          []string          `json:"containers,omitempty"`        // replica container names
+	Replicas            int               `json:"replicas"`               // desired container replicas (single-service; default 1)
+	ReplicaPorts        []int             `json:"replicaPorts,omitempty"` // host ports for LB upstreams
+	Containers          []string          `json:"containers,omitempty"`   // replica container names
 	Services            []AppService      `json:"services,omitempty"`
 	CustomDomains       []string          `json:"customDomains,omitempty"`
 	GitHubRepo          string            `json:"githubRepo,omitempty"`
@@ -134,13 +135,14 @@ type DeployUpdate struct {
 	Step             string `json:"step,omitempty"`
 }
 
-// Addon is a managed Postgres or Redis sidecar on the VPS.
+// Addon is a managed Postgres, Redis, or model sidecar on the VPS.
 type Addon struct {
 	ID           string    `json:"id"`
 	Name         string    `json:"name"`
 	Slug         string    `json:"slug"`
-	Type         string    `json:"type"` // postgres | redis
+	Type         string    `json:"type"` // postgres | redis | model
 	Status       string    `json:"status"`
+	TeamID       string    `json:"teamId,omitempty"`
 	Container    string    `json:"container,omitempty"`
 	HostPort     int       `json:"hostPort,omitempty"`
 	Username     string    `json:"username,omitempty"`
@@ -150,7 +152,7 @@ type Addon struct {
 	Database     string    `json:"database,omitempty"`
 	Image        string    `json:"image,omitempty"`
 	Message      string    `json:"message,omitempty"`
-	EnvKey       string    `json:"envKey,omitempty"` // DATABASE_URL | REDIS_URL
+	EnvKey       string    `json:"envKey,omitempty"` // DATABASE_URL | REDIS_URL | MODEL_URL
 	CreatedAt    time.Time `json:"createdAt"`
 	UpdatedAt    time.Time `json:"updatedAt"`
 }

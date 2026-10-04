@@ -15,7 +15,7 @@ import (
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
-const Version = "0.11.0-dev"
+const Version = "0.12.0-dev"
 
 type Config struct {
 	APIURL       string
@@ -154,7 +154,7 @@ func Run(cfg Config) error {
 
 	// Restore / refresh proxy routes (incl. custom domains) from control plane.
 	go d.reconcileRoutesLoop()
-	// Provision / destroy managed Postgres + Redis sidecars.
+	// Provision / destroy managed Postgres + Redis + model sidecars.
 	go d.reconcileAddonsLoop()
 	// Sample Docker CPU / memory / restarts for managed apps.
 	go d.metricsLoop()

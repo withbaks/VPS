@@ -50,6 +50,10 @@ func (s *Server) handlePutPolicy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListPreviews(w http.ResponseWriter, r *http.Request) {
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return
+	}
 	_, _ = s.Store.ExpireDuePreviews()
 	apps, err := s.Store.ListPreviewApps()
 	if err != nil {
@@ -58,17 +62,25 @@ func (s *Server) handleListPreviews(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]*store.App, 0, len(apps))
 	for i := range apps {
+		if !s.canAccessApp(auth, &apps[i]) {
+			continue
+		}
 		out = append(out, s.publicApp(&apps[i]))
 	}
 	p, _ := s.Store.GetDeployPolicy()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"previews": out,
 		"policy":   p,
+		"team":     auth.Team.Slug,
 		"hint":     "Tear down with DELETE /v1/previews/{id} or baks preview destroy",
 	})
 }
 
 func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return
+	}
 	ct := r.Header.Get("Content-Type")
 	var (
 		parentName string
@@ -176,7 +188,7 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 		previewKey = fmt.Sprintf("manual-%d", time.Now().UTC().Unix()%100000)
 	}
 
-	d, preview, err := s.queuePreviewDeploy(parentName, previewKey, ref, env, port, healthPath, services, artifactID, fromGit, gitRepo, gitBranch)
+	d, preview, err := s.queuePreviewDeploy(parentName, previewKey, ref, env, port, healthPath, services, artifactID, fromGit, gitRepo, gitBranch, auth.Team.ID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -191,9 +203,8 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDestroyPreview(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	app, ok := s.resolveApp(id)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "preview not found"})
+	app, _ := s.resolveAppForAuth(w, r, id)
+	if app == nil {
 		return
 	}
 	if app.Kind != "preview" {
@@ -217,16 +228,20 @@ func (s *Server) queuePreviewDeploy(
 	env map[string]string, port int, healthPath string,
 	services []store.AppService, artifactID string,
 	fromGit bool, gitRepo, gitBranch string,
+	teamID string,
 ) (*store.Deploy, *store.App, error) {
 	policy, err := s.Store.GetDeployPolicy()
 	if err != nil {
 		return nil, nil, err
 	}
+	if teamID == "" {
+		teamID = store.DefaultTeamID
+	}
 	parentSlug := slugify(parentName)
 	parent, ok := s.Store.GetAppBySlug(parentSlug)
 	if !ok || parent == nil {
 		// Create a lightweight production parent shell so previews have something to hang off.
-		parent, err = s.Store.CreateOrUpdateApp(parentName, parentSlug, port, healthPath, map[string]string{}, services)
+		parent, err = s.Store.CreateOrUpdateApp(parentName, parentSlug, port, healthPath, map[string]string{}, teamID, services)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -269,8 +269,16 @@ func (s *Server) handleLinkRepo(w http.ResponseWriter, r *http.Request) {
 		req.WebhookSecret = randomHex(16)
 	}
 
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return
+	}
 	id := r.PathValue("id")
 	app, ok := s.resolveApp(id)
+	if ok && !s.canAccessApp(auth, app) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "app not found"})
+		return
+	}
 	if !ok {
 		// Create app from link request when id is a new slug/name.
 		name := req.AppName
@@ -286,7 +294,7 @@ func (s *Server) handleLinkRepo(w http.ResponseWriter, r *http.Request) {
 			health = "/health"
 		}
 		var err error
-		app, err = s.Store.CreateOrUpdateApp(name, slugify(name), port, health, map[string]string{})
+		app, err = s.Store.CreateOrUpdateApp(name, slugify(name), port, health, map[string]string{}, auth.Team.ID)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -306,7 +314,11 @@ func (s *Server) handleLinkRepo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUnlinkRepo(w http.ResponseWriter, r *http.Request) {
-	app, err := s.Store.UnlinkAppRepo(r.PathValue("id"))
+	checked, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if checked == nil {
+		return
+	}
+	app, err := s.Store.UnlinkAppRepo(checked.ID)
 	if err != nil {
 		status := http.StatusBadRequest
 		if err.Error() == "app not found" {
@@ -319,9 +331,8 @@ func (s *Server) handleUnlinkRepo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeployFromRepo(w http.ResponseWriter, r *http.Request) {
-	app, ok := s.resolveApp(r.PathValue("id"))
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "app not found"})
+	app, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if app == nil {
 		return
 	}
 	var req struct {
@@ -364,7 +375,11 @@ func (s *Server) queueGitDeploy(app *store.App, ref string, env map[string]strin
 		env = app.Env
 	}
 	env = s.mergeAddonEnv(app.ID, env)
-	updated, err := s.Store.CreateOrUpdateApp(app.Name, app.Slug, port, healthPath, env, app.Services)
+	teamID := app.TeamID
+	if teamID == "" {
+		teamID = store.DefaultTeamID
+	}
+	updated, err := s.Store.CreateOrUpdateApp(app.Name, app.Slug, port, healthPath, env, teamID, app.Services)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -524,7 +539,7 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		d, prev, err := s.queuePreviewDeploy(parent.Slug, "branch-"+branch, ref, nil, parent.Port, parent.HealthPath, parent.Services, "", true, parent.GitHubRepo, branch)
+		d, prev, err := s.queuePreviewDeploy(parent.Slug, "branch-"+branch, ref, nil, parent.Port, parent.HealthPath, parent.Services, "", true, parent.GitHubRepo, branch, parent.TeamID)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -633,7 +648,7 @@ func (s *Server) handleGitHubPullRequestWebhook(w http.ResponseWriter, r *http.R
 	var previews []any
 	for i := range parents {
 		parent := parents[i]
-		d, prev, err := s.queuePreviewDeploy(parent.Slug, key, ref, nil, parent.Port, parent.HealthPath, parent.Services, "", true, parent.GitHubRepo, pr.PullRequest.Head.Ref)
+		d, prev, err := s.queuePreviewDeploy(parent.Slug, key, ref, nil, parent.Port, parent.HealthPath, parent.Services, "", true, parent.GitHubRepo, pr.PullRequest.Head.Ref, parent.TeamID)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return

@@ -18,9 +18,10 @@ import (
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
-const version = "0.11.0-dev"
+const version = "0.13.0-dev"
 
 func main() {
+	installAuthTransport()
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(1)
@@ -29,6 +30,26 @@ func main() {
 	switch os.Args[1] {
 	case "version", "--version", "-v":
 		fmt.Printf("baks %s\n", version)
+	case "login":
+		if err := runLogin(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+	case "logout":
+		if err := runLogout(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+	case "whoami":
+		if err := runWhoami(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+	case "team", "teams":
+		if err := runTeam(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
 	case "deploy":
 		if err := runDeploy(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -61,6 +82,11 @@ func main() {
 		}
 	case "addon", "addons":
 		if err := runAddon(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+	case "model", "models":
+		if err := runModel(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
@@ -106,6 +132,10 @@ Usage:
 
 Commands:
   version    Print CLI version
+  login      Dev email login or API token → store in ~/.config/baks/config.json
+  logout     Clear stored API token
+  whoami     Show current user + team
+  team       List / switch / create teams; invite members
   deploy     Build & ship an app (local --dir, baks.toml multi-service, or GitHub)
   preview    List / destroy ephemeral preview deploys (or deploy --preview)
   policy     Show or set CI/CD deploy policy (prod branches vs preview)
@@ -113,15 +143,18 @@ Commands:
   logs       Tail container logs via the control plane / agent (--service for multi)
   domain     Attach a custom hostname stub to an app
   addon      Create / list / attach / destroy managed Postgres & Redis
+  model      Create / list / stop / attach OSS model services (MODEL_URL)
   secret     Set / list / unset / reveal encrypted app secrets
   metrics    Show CPU / memory / restart metrics for an app (or all)
   scale      Set replica count for an app (single-host horizontal scale)
   github     Connect GitHub (OAuth / PAT / fixture dev) and list repos
-  status     Show control plane + agent + TLS + GitHub + addons + metrics + previews + scaling
+  status     Show control plane + agent + TLS + GitHub + addons + models + metrics + previews + scaling + teams
   help       Show this help
 
 Environment:
-  BAKS_API_URL   Control plane base URL (default http://127.0.0.1:43122)
+  BAKS_API_URL     Control plane base URL (default http://127.0.0.1:43122)
+  BAKS_API_TOKEN   API token (overrides config file)
+  BAKS_TEAM        Team slug/id for X-Baks-Team (overrides config)
 `)
 }
 
@@ -174,6 +207,11 @@ func runStatus() error {
 			MultiNode     bool   `json:"multiNode"`
 			Note          string `json:"note"`
 		} `json:"scaling"`
+		Models struct {
+			Count   int  `json:"count"`
+			Running int  `json:"running"`
+			Demo    bool `json:"demo"`
+		} `json:"models"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		fmt.Println(string(raw))
@@ -206,6 +244,7 @@ func runStatus() error {
 		fmt.Printf("  scaling:       single-host · %d replica(s) across apps · max %d/app\n",
 			out.Scaling.TotalReplicas, out.Scaling.MaxReplicas)
 	}
+	fmt.Printf("  models:        %d/%d running (demo stub)\n", out.Models.Running, out.Models.Count)
 	if out.ExampleAppURL != "" {
 		fmt.Printf("  app URL form:  %s\n", out.ExampleAppURL)
 	}
@@ -314,11 +353,41 @@ func runStatus() error {
 	}
 	if len(addonsBody.Addons) == 0 {
 		fmt.Println("  addons:        none")
+	} else {
+		fmt.Println("  addons:")
+		for _, a := range addonsBody.Addons {
+			fmt.Printf("    - %s (%s) [%s] → %s\n", a.Slug, a.Type, a.Status, a.EnvKey)
+		}
+	}
+
+	modelsResp, err := http.Get(apiBase() + "/v1/models")
+	if err != nil {
 		return nil
 	}
-	fmt.Println("  addons:")
-	for _, a := range addonsBody.Addons {
-		fmt.Printf("    - %s (%s) [%s] → %s\n", a.Slug, a.Type, a.Status, a.EnvKey)
+	defer modelsResp.Body.Close()
+	var modelsBody struct {
+		Models []struct {
+			Slug            string `json:"slug"`
+			Status          string `json:"status"`
+			EnvKey          string `json:"envKey"`
+			EndpointPublic  string `json:"endpointPublic"`
+			EndpointInternal string `json:"endpointInternal"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(modelsResp.Body).Decode(&modelsBody); err != nil {
+		return nil
+	}
+	if len(modelsBody.Models) == 0 {
+		fmt.Println("  models:        none")
+		return nil
+	}
+	fmt.Println("  model services:")
+	for _, m := range modelsBody.Models {
+		ep := m.EndpointPublic
+		if ep == "" {
+			ep = m.EndpointInternal
+		}
+		fmt.Printf("    - %s [%s] → %s · %s\n", m.Slug, m.Status, m.EnvKey, ep)
 	}
 	return nil
 }
@@ -860,15 +929,16 @@ func runAddon(args []string) error {
 		return runAddonCreds(args[1:])
 	case "help", "--help", "-h":
 		fmt.Print(`Usage:
-  baks addon create <postgres|redis> [--name <name>]
+  baks addon create <postgres|redis|model> [--name <name>]
   baks addon list
   baks addon destroy <slug>
   baks addon attach --app <app> --addon <slug>
   baks addon detach --app <app> --addon <slug>
   baks addon creds <slug>
 
-Managed Postgres/Redis sidecars run on the VPS (Docker network baks-net).
-Attach to an app to inject DATABASE_URL or REDIS_URL on deploy/restart.
+Managed Postgres/Redis/model sidecars run on the VPS (Docker network baks-net).
+Attach to an app to inject DATABASE_URL, REDIS_URL, or MODEL_URL on deploy/restart.
+Prefer "baks model" for first-class model hosting commands.
 `)
 		return nil
 	default:
@@ -902,7 +972,7 @@ func runAddonCreate(args []string) error {
 		}
 	}
 	if typ == "" {
-		return fmt.Errorf("usage: baks addon create <postgres|redis> [--name <name>]")
+		return fmt.Errorf("usage: baks addon create <postgres|redis|model> [--name <name>]")
 	}
 	if name == "" {
 		name = typ
@@ -1152,6 +1222,286 @@ func runAddonCreds(args []string) error {
 	fmt.Printf("url:      %s\n", out.URL)
 	if out.HostPort > 0 {
 		fmt.Printf("hostPort: %d\n", out.HostPort)
+	}
+	return nil
+}
+
+func runModel(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: baks model <create|list|stop|attach|detach|url> …")
+	}
+	switch args[0] {
+	case "create":
+		return runModelCreate(args[1:])
+	case "list", "ls":
+		return runModelList()
+	case "stop", "destroy", "rm", "delete":
+		return runModelStop(args[1:])
+	case "attach":
+		return runModelAttach(args[1:])
+	case "detach":
+		return runModelDetach(args[1:])
+	case "url", "endpoint", "creds", "info":
+		return runModelURL(args[1:])
+	case "help", "--help", "-h":
+		fmt.Print(`Usage:
+  baks model create [--name <name>]
+  baks model list
+  baks model stop <slug>
+  baks model attach --app <app> --model <slug>
+  baks model detach --app <app> --model <slug>
+  baks model url <slug>
+
+Runs an OpenAI-compatible inference service on the VPS (demo stub by default —
+CPU-friendly, no large weights). Attach to inject MODEL_URL into apps.
+Public URL: https://model-<slug>.<base-domain>:<proxy-port>
+`)
+		return nil
+	default:
+		return fmt.Errorf("unknown model subcommand: %s", args[0])
+	}
+}
+
+func runModelCreate(args []string) error {
+	name := "model"
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--name", "-n":
+			i++
+			if i >= len(args) {
+				return fmt.Errorf("--name requires a value")
+			}
+			name = args[i]
+		default:
+			if !strings.HasPrefix(args[i], "-") {
+				name = args[i]
+				continue
+			}
+			return fmt.Errorf("unknown flag: %s", args[i])
+		}
+	}
+	body, _ := json.Marshal(map[string]string{"name": name})
+	req, err := http.NewRequest(http.MethodPost, apiBase()+"/v1/models", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("could not reach API at %s: %w", apiBase(), err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("API returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+	}
+	var out struct {
+		Model map[string]any `json:"model"`
+		Note  string         `json:"note"`
+	}
+	_ = json.Unmarshal(raw, &out)
+	slug, _ := out.Model["slug"].(string)
+	status, _ := out.Model["status"].(string)
+	pub, _ := out.Model["endpointPublic"].(string)
+	fmt.Printf("model created: %s [%s]\n", slug, status)
+	fmt.Printf("  injects: MODEL_URL\n")
+	if pub != "" {
+		fmt.Printf("  public:  %s\n", pub)
+	}
+	if out.Note != "" {
+		fmt.Printf("  note: %s\n", out.Note)
+	}
+	return nil
+}
+
+func runModelList() error {
+	resp, err := http.Get(apiBase() + "/v1/models")
+	if err != nil {
+		return fmt.Errorf("could not reach API at %s: %w", apiBase(), err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("API returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+	}
+	var out struct {
+		Models []struct {
+			Slug             string `json:"slug"`
+			Name             string `json:"name"`
+			Status           string `json:"status"`
+			Image            string `json:"image"`
+			EndpointPublic   string `json:"endpointPublic"`
+			EndpointInternal string `json:"endpointInternal"`
+			EndpointHost     string `json:"endpointHost"`
+			Message          string `json:"message"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		fmt.Println(string(raw))
+		return nil
+	}
+	if len(out.Models) == 0 {
+		fmt.Println("No models. Create one with: baks model create --name demo")
+		return nil
+	}
+	for _, m := range out.Models {
+		fmt.Printf("%-16s %-12s %-22s %s\n", m.Slug, m.Status, m.Image, m.EndpointPublic)
+		if m.EndpointInternal != "" {
+			fmt.Printf("  internal: %s\n", m.EndpointInternal)
+		}
+		if m.EndpointHost != "" {
+			fmt.Printf("  host:     %s\n", m.EndpointHost)
+		}
+		if m.Message != "" {
+			fmt.Printf("  %s\n", m.Message)
+		}
+	}
+	return nil
+}
+
+func runModelStop(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: baks model stop <slug>")
+	}
+	slug := args[0]
+	req, err := http.NewRequest(http.MethodDelete, apiBase()+"/v1/models/"+slug, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("could not reach API at %s: %w", apiBase(), err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("API returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+	}
+	fmt.Printf("model stopping: %s\n", slug)
+	return nil
+}
+
+func runModelAttach(args []string) error {
+	app := ""
+	model := ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--app", "-a":
+			i++
+			if i >= len(args) {
+				return fmt.Errorf("--app requires a value")
+			}
+			app = args[i]
+		case "--model", "-m":
+			i++
+			if i >= len(args) {
+				return fmt.Errorf("--model requires a value")
+			}
+			model = args[i]
+		default:
+			return fmt.Errorf("unknown flag: %s", args[i])
+		}
+	}
+	if app == "" || model == "" {
+		return fmt.Errorf("usage: baks model attach --app <app> --model <slug>")
+	}
+	body, _ := json.Marshal(map[string]string{"modelId": model})
+	req, err := http.NewRequest(http.MethodPost, apiBase()+"/v1/apps/"+slugify(app)+"/models", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("could not reach API at %s: %w", apiBase(), err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("API returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+	}
+	var out struct {
+		EnvKey string `json:"envKey"`
+		Note   string `json:"note"`
+	}
+	_ = json.Unmarshal(raw, &out)
+	fmt.Printf("attached model %s → app %s (%s)\n", model, app, out.EnvKey)
+	if out.Note != "" {
+		fmt.Printf("  %s\n", out.Note)
+	}
+	return nil
+}
+
+func runModelDetach(args []string) error {
+	app := ""
+	model := ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--app", "-a":
+			i++
+			if i >= len(args) {
+				return fmt.Errorf("--app requires a value")
+			}
+			app = args[i]
+		case "--model", "-m":
+			i++
+			if i >= len(args) {
+				return fmt.Errorf("--model requires a value")
+			}
+			model = args[i]
+		default:
+			return fmt.Errorf("unknown flag: %s", args[i])
+		}
+	}
+	if app == "" || model == "" {
+		return fmt.Errorf("usage: baks model detach --app <app> --model <slug>")
+	}
+	req, err := http.NewRequest(http.MethodDelete, apiBase()+"/v1/apps/"+slugify(app)+"/models/"+model, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("could not reach API at %s: %w", apiBase(), err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("API returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+	}
+	fmt.Printf("detached model %s from app %s\n", model, app)
+	return nil
+}
+
+func runModelURL(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: baks model url <slug>")
+	}
+	resp, err := http.Get(apiBase() + "/v1/models/" + args[0])
+	if err != nil {
+		return fmt.Errorf("could not reach API at %s: %w", apiBase(), err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("API returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		fmt.Println(string(raw))
+		return nil
+	}
+	fmt.Printf("slug:      %v\n", out["slug"])
+	fmt.Printf("status:    %v\n", out["status"])
+	fmt.Printf("env:       %v\n", out["envKey"])
+	fmt.Printf("internal:  %v\n", out["endpointInternal"])
+	fmt.Printf("host:      %v\n", out["endpointHost"])
+	fmt.Printf("public:    %v\n", out["endpointPublic"])
+	if img, ok := out["image"]; ok {
+		fmt.Printf("image:     %v\n", img)
+	}
+	if note, ok := out["note"].(string); ok && note != "" {
+		fmt.Printf("note:      %s\n", note)
 	}
 	return nil
 }

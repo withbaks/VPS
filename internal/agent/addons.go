@@ -7,6 +7,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -122,6 +124,9 @@ func (d *Daemon) destroyAddon(a agentAddon) {
 	dockerStopRemove(name)
 	vol := name + "-data"
 	_, _ = runCmd("docker", "volume", "rm", "-f", vol)
+	if a.Type == "model" {
+		_ = d.proxy.RemoveRoute("model-" + a.Slug)
+	}
 	_ = d.reportAddon(a.ID, map[string]any{
 		"status":    "destroyed",
 		"message":   "Sidecar removed",
@@ -142,6 +147,8 @@ func (d *Daemon) ensureAddon(a agentAddon) error {
 			image = "postgres:16-alpine"
 		case "redis":
 			image = "redis:7-alpine"
+		case "model":
+			image = "baks-model-stub:local"
 		default:
 			return fmt.Errorf("unknown addon type %s", a.Type)
 		}
@@ -149,6 +156,9 @@ func (d *Daemon) ensureAddon(a agentAddon) error {
 
 	running, _ := runCmd("docker", "inspect", "-f", "{{.State.Running}}", name)
 	if strings.TrimSpace(running) == "true" {
+		if a.Type == "model" && a.HostPort > 0 {
+			_ = d.proxy.SetRoute("model-"+a.Slug, []int{a.HostPort}, nil)
+		}
 		if a.Status != "running" {
 			_ = d.reportAddon(a.ID, map[string]any{
 				"status":    "running",
@@ -167,7 +177,11 @@ func (d *Daemon) ensureAddon(a agentAddon) error {
 		"image":   image,
 	})
 
-	if err := dockerPull(image); err != nil {
+	if a.Type == "model" {
+		if err := ensureModelImage(image); err != nil {
+			return err
+		}
+	} else if err := dockerPull(image); err != nil {
 		log.Printf("addon pull warning: %v", err)
 	}
 
@@ -211,6 +225,13 @@ func (d *Daemon) ensureAddon(a agentAddon) error {
 			image,
 			"redis-server", "--requirepass", a.Password, "--dir", "/data",
 		)
+	case "model":
+		args = append(args,
+			"-e", "PORT=8080",
+			"-e", "BAKS_MODEL_NAME=baks-demo-tiny",
+			"-p", fmt.Sprintf("127.0.0.1:%d:8080", a.HostPort),
+			image,
+		)
 	default:
 		return fmt.Errorf("unsupported addon type %s", a.Type)
 	}
@@ -224,15 +245,67 @@ func (d *Daemon) ensureAddon(a agentAddon) error {
 		return fmt.Errorf("%w\n%s", err, logs)
 	}
 
+	if a.Type == "model" && a.HostPort > 0 {
+		if err := d.proxy.SetRoute("model-"+a.Slug, []int{a.HostPort}, nil); err != nil {
+			log.Printf("model route warning: %v", err)
+		}
+	}
+
+	msg := fmt.Sprintf("%s sidecar ready on baks-net as %s", a.Type, name)
+	if a.Type == "model" {
+		msg = fmt.Sprintf("Model stub ready — internal http://%s:8080, public via model-%s.%s", name, a.Slug, d.cfg.BaseDomain)
+	}
 	_ = d.reportAddon(a.ID, map[string]any{
 		"status":    "running",
-		"message":   fmt.Sprintf("%s sidecar ready on baks-net as %s", a.Type, name),
+		"message":   msg,
 		"container": name,
 		"hostPort":  a.HostPort,
 		"image":     image,
 	})
 	log.Printf("addon %s (%s) running", a.Slug, a.Type)
 	return nil
+}
+
+func ensureModelImage(image string) error {
+	if _, err := runCmd("docker", "image", "inspect", image); err == nil {
+		return nil
+	}
+	ctx := modelStubContext()
+	if ctx == "" {
+		return fmt.Errorf("model image %s not found locally and no model-stub Dockerfile context (set BAKS_MODEL_STUB_DIR)", image)
+	}
+	log.Printf("building model image %s from %s", image, ctx)
+	_, err := runCmd("docker", "build", "-t", image, ctx)
+	return err
+}
+
+func modelStubContext() string {
+	if v := strings.TrimSpace(os.Getenv("BAKS_MODEL_STUB_DIR")); v != "" {
+		if _, err := os.Stat(filepath.Join(v, "Dockerfile")); err == nil {
+			return v
+		}
+	}
+	candidates := []string{
+		"examples/model-stub",
+		filepath.Join("..", "examples", "model-stub"),
+		"/workspace/examples/model-stub",
+	}
+	if wd, err := os.Getwd(); err == nil {
+		candidates = append([]string{
+			filepath.Join(wd, "examples", "model-stub"),
+			filepath.Join(wd, "..", "examples", "model-stub"),
+		}, candidates...)
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(filepath.Join(c, "Dockerfile")); err == nil {
+			abs, err := filepath.Abs(c)
+			if err == nil {
+				return abs
+			}
+			return c
+		}
+	}
+	return ""
 }
 
 func waitAddonReady(addonType, container, user, password, database string, timeout time.Duration) error {
@@ -266,6 +339,12 @@ func waitAddonReady(addonType, container, user, password, database string, timeo
 			args = append(args, "ping")
 			out, err := runCmd("docker", args...)
 			if err == nil && strings.Contains(out, "PONG") {
+				return nil
+			}
+			last = err
+		case "model":
+			_, err := runCmd("docker", "exec", container, "curl", "-fsS", "http://127.0.0.1:8080/health")
+			if err == nil {
 				return nil
 			}
 			last = err

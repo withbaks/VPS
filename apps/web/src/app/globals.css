@@ -7,10 +7,9 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-sans);
-  --font-mono: var(--font-mono);
-  --font-display: var(--font-display);
-  --font-heading: var(--font-display);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --font-heading: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -40,57 +39,98 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
-  --color-ink: var(--ink);
-  --color-harbor: var(--harbor);
-  --color-fog: var(--fog);
-  --color-signal: var(--signal);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  --color-canvas: var(--canvas);
+  --color-hairline: var(--hairline);
+  --color-hairline-strong: var(--hairline-strong);
+  --color-avni: var(--avni);
+  --color-avni-foreground: var(--avni-foreground);
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-2xl: 16px;
+  --radius-3xl: 16px;
+  --radius-4xl: 16px;
 }
 
 :root {
-  /* Harbor light — deep teal ink + warm signal amber */
-  --background: #eef4f1;
-  --foreground: #12201c;
-  --ink: #0d1f1a;
-  --harbor: #1f4d45;
-  --fog: #d7e5df;
-  --signal: #c46a1b;
-  --card: #f7faf8;
-  --card-foreground: #12201c;
-  --popover: #f7faf8;
-  --popover-foreground: #12201c;
-  --primary: #1f4d45;
-  --primary-foreground: #f4faf7;
-  --secondary: #dce8e2;
-  --secondary-foreground: #16342e;
-  --muted: #e2ece7;
-  --muted-foreground: #4d635c;
-  --accent: #f0e2d0;
-  --accent-foreground: #3a2612;
+  /* Avni bank-admin shell — cream canvas, white content, charcoal ink */
+  --canvas: #f5f1ec;
+  --background: #f5f1ec;
+  --foreground: #111111;
+  --card: #ffffff;
+  --card-foreground: #111111;
+  --popover: #ffffff;
+  --popover-foreground: #111111;
+  --primary: #111111;
+  --primary-foreground: #faf9f7;
+  --secondary: #efeae3;
+  --secondary-foreground: #111111;
+  --muted: #efeae3;
+  --muted-foreground: #626260;
+  --accent: #e8e2d8;
+  --accent-foreground: #111111;
   --destructive: #b42318;
-  --border: #c5d5cd;
-  --input: #c5d5cd;
-  --ring: #c46a1b;
-  --chart-1: #1f4d45;
-  --chart-2: #c46a1b;
-  --chart-3: #3f7f74;
-  --chart-4: #8aa89f;
-  --chart-5: #d7a35a;
-  --radius: 0.55rem;
-  --sidebar: #e8f0ec;
-  --sidebar-foreground: #12201c;
-  --sidebar-primary: #1f4d45;
-  --sidebar-primary-foreground: #f4faf7;
-  --sidebar-accent: #dce8e2;
-  --sidebar-accent-foreground: #16342e;
-  --sidebar-border: #c5d5cd;
-  --sidebar-ring: #c46a1b;
+  --border: #e4dfd7;
+  --hairline: #e4dfd7;
+  --hairline-strong: #d3cec6;
+  --input: #d3cec6;
+  --ring: #111111;
+  --avni: #3d4db7;
+  --avni-foreground: #f5f6ff;
+  --chart-1: #111111;
+  --chart-2: #3d4db7;
+  --chart-3: #626260;
+  --chart-4: #d3cec6;
+  --chart-5: #8a8580;
+  --radius: 8px;
+  --sidebar: #f5f1ec;
+  --sidebar-foreground: #111111;
+  --sidebar-primary: #111111;
+  --sidebar-primary-foreground: #faf9f7;
+  --sidebar-accent: #e8e2d8;
+  --sidebar-accent-foreground: #111111;
+  --sidebar-border: #d3cec6;
+  --sidebar-ring: #111111;
+}
+
+.dark {
+  --canvas: #141413;
+  --background: #141413;
+  --foreground: #f2efe9;
+  --card: #1c1c1a;
+  --card-foreground: #f2efe9;
+  --popover: #1c1c1a;
+  --popover-foreground: #f2efe9;
+  --primary: #f2efe9;
+  --primary-foreground: #141413;
+  --secondary: #262624;
+  --secondary-foreground: #f2efe9;
+  --muted: #262624;
+  --muted-foreground: #a39e96;
+  --accent: #2e2e2b;
+  --accent-foreground: #f2efe9;
+  --destructive: #f07167;
+  --border: #2e2e2b;
+  --hairline: #2e2e2b;
+  --hairline-strong: #3a3a36;
+  --input: #3a3a36;
+  --ring: #f2efe9;
+  --avni: #7b8cff;
+  --avni-foreground: #0e1230;
+  --chart-1: #f2efe9;
+  --chart-2: #7b8cff;
+  --chart-3: #a39e96;
+  --chart-4: #3a3a36;
+  --chart-5: #626260;
+  --sidebar: #141413;
+  --sidebar-foreground: #f2efe9;
+  --sidebar-primary: #f2efe9;
+  --sidebar-primary-foreground: #141413;
+  --sidebar-accent: #2e2e2b;
+  --sidebar-accent-foreground: #f2efe9;
+  --sidebar-border: #2e2e2b;
+  --sidebar-ring: #f2efe9;
 }
 
 @layer base {
@@ -98,7 +138,7 @@
     @apply border-border outline-ring/50;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-canvas text-foreground;
   }
   html {
     @apply font-sans;
@@ -108,7 +148,7 @@
 @keyframes rise-in {
   from {
     opacity: 0;
-    transform: translateY(14px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -116,57 +156,14 @@
   }
 }
 
-@keyframes drift {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0);
-  }
-  50% {
-    transform: translate3d(0, -10px, 0);
-  }
-}
-
-@keyframes pulse-soft {
-  0%,
-  100% {
-    opacity: 0.45;
-  }
-  50% {
-    opacity: 0.85;
-  }
-}
-
 .animate-rise {
-  animation: rise-in 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: rise-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-rise-delay {
-  animation: rise-in 0.7s cubic-bezier(0.22, 1, 0.36, 1) 0.12s both;
+  animation: rise-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) 0.06s both;
 }
 
 .animate-rise-delay-2 {
-  animation: rise-in 0.7s cubic-bezier(0.22, 1, 0.36, 1) 0.24s both;
-}
-
-.animate-drift {
-  animation: drift 9s ease-in-out infinite;
-}
-
-.animate-pulse-soft {
-  animation: pulse-soft 3.2s ease-in-out infinite;
-}
-
-.harbor-shell {
-  background:
-    radial-gradient(1200px 520px at 12% -10%, rgba(196, 106, 27, 0.16), transparent 55%),
-    radial-gradient(900px 480px at 88% 0%, rgba(63, 127, 116, 0.22), transparent 50%),
-    linear-gradient(180deg, #f4f8f6 0%, #e7f0eb 42%, #dfeae4 100%);
-}
-
-.harbor-grid {
-  background-image:
-    linear-gradient(rgba(31, 77, 69, 0.05) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(31, 77, 69, 0.05) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.55), transparent 85%);
+  animation: rise-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) 0.12s both;
 }

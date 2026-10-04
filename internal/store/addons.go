@@ -13,6 +13,7 @@ import (
 const (
 	AddonTypePostgres = "postgres"
 	AddonTypeRedis    = "redis"
+	AddonTypeModel    = "model"
 
 	AddonStatusPending      = "pending"
 	AddonStatusProvisioning = "provisioning"
@@ -20,6 +21,10 @@ const (
 	AddonStatusFailed       = "failed"
 	AddonStatusDestroying   = "destroying"
 	AddonStatusDestroyed    = "destroyed"
+
+	// Demo OpenAI-compatible stub image (CPU-friendly; no large weights).
+	ModelStubImage = "baks-model-stub:local"
+	ModelListenPort = 8080
 )
 
 func addonSchemaStatements() []string {
@@ -57,9 +62,15 @@ func NormalizeAddonType(t string) (string, error) {
 		return AddonTypePostgres, nil
 	case "redis":
 		return AddonTypeRedis, nil
+	case "model", "ollama", "llm", "inference", "ai":
+		return AddonTypeModel, nil
 	default:
-		return "", fmt.Errorf("unsupported addon type %q (use postgres or redis)", t)
+		return "", fmt.Errorf("unsupported addon type %q (use postgres, redis, or model)", t)
 	}
+}
+
+func IsModelType(t string) bool {
+	return t == AddonTypeModel
 }
 
 func DefaultEnvKey(addonType string) string {
@@ -68,9 +79,16 @@ func DefaultEnvKey(addonType string) string {
 		return "DATABASE_URL"
 	case AddonTypeRedis:
 		return "REDIS_URL"
+	case AddonTypeModel:
+		return "MODEL_URL"
 	default:
 		return "ADDON_URL"
 	}
+}
+
+// ModelRouteSlug is the Caddy host slug for a public model endpoint.
+func ModelRouteSlug(addonSlug string) string {
+	return "model-" + addonSlug
 }
 
 func (a *Addon) ContainerName() string {
@@ -101,8 +119,27 @@ func (a *Addon) ConnectionURL() string {
 			return fmt.Sprintf("redis://%s:6379/0", host)
 		}
 		return fmt.Sprintf("redis://:%s@%s:6379/0", pass, host)
+	case AddonTypeModel:
+		return fmt.Sprintf("http://%s:%d", host, ModelListenPort)
 	default:
 		return ""
+	}
+}
+
+// HostEndpoint is the loopback URL for local debugging (not injected into apps).
+func (a *Addon) HostEndpoint() string {
+	if a.HostPort <= 0 {
+		return ""
+	}
+	switch a.Type {
+	case AddonTypeModel:
+		return fmt.Sprintf("http://127.0.0.1:%d", a.HostPort)
+	case AddonTypePostgres:
+		return fmt.Sprintf("127.0.0.1:%d", a.HostPort)
+	case AddonTypeRedis:
+		return fmt.Sprintf("127.0.0.1:%d", a.HostPort)
+	default:
+		return fmt.Sprintf("127.0.0.1:%d", a.HostPort)
 	}
 }
 
@@ -149,6 +186,14 @@ func (a *Addon) PublicWithURL() map[string]any {
 		"updatedAt":    pub.UpdatedAt,
 		"urlMasked":    maskURL(a.ConnectionURL()),
 	}
+	if IsModelType(a.Type) {
+		m["endpointInternal"] = a.ConnectionURL()
+		m["endpointHost"] = a.HostEndpoint()
+		m["routeSlug"] = ModelRouteSlug(a.Slug)
+		// Demo stub has no password; keep reveal UX simple.
+		m["passwordSet"] = false
+		m["passwordMask"] = ""
+	}
 	return m
 }
 
@@ -174,7 +219,9 @@ func randomPassword(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func (s *Store) CreateAddon(name, addonType string) (*Addon, error) {
+const addonCols = `id, name, slug, type, status, container, host_port, username, password, database_name, image, message, created_at, updated_at, team_id`
+
+func (s *Store) CreateAddon(name, addonType, teamID string) (*Addon, error) {
 	addonType, err := NormalizeAddonType(addonType)
 	if err != nil {
 		return nil, err
@@ -182,6 +229,9 @@ func (s *Store) CreateAddon(name, addonType string) (*Addon, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = addonType
+	}
+	if teamID == "" {
+		teamID = DefaultTeamID
 	}
 	slug := slugifyName(name)
 	if slug == "" {
@@ -224,6 +274,7 @@ func (s *Store) CreateAddon(name, addonType string) (*Addon, error) {
 		Slug:      slug,
 		Type:      addonType,
 		Status:    AddonStatusPending,
+		TeamID:    teamID,
 		Container: "baks-addon-" + slug,
 		HostPort:  hostPort,
 		Password:  pass,
@@ -244,12 +295,18 @@ func (s *Store) CreateAddon(name, addonType string) (*Addon, error) {
 		a.Username = ""
 		a.Database = "0"
 		a.Image = "redis:7-alpine"
+	case AddonTypeModel:
+		a.Username = ""
+		a.Database = ""
+		a.Password = "" // no auth on demo stub
+		a.Image = ModelStubImage
+		a.Message = "Queued — agent will start the demo OpenAI-compatible model stub on baks-net"
 	}
 
 	_, err = s.db.Exec(`
-INSERT INTO addons (id, name, slug, type, status, container, host_port, username, password, database_name, image, message, created_at, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)
-`, a.ID, a.Name, a.Slug, a.Type, a.Status, a.Container, a.HostPort, a.Username, a.Password, a.Database, a.Image, a.Message, now)
+INSERT INTO addons (id, name, slug, type, status, container, host_port, username, password, database_name, image, message, created_at, updated_at, team_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$14)
+`, a.ID, a.Name, a.Slug, a.Type, a.Status, a.Container, a.HostPort, a.Username, a.Password, a.Database, a.Image, a.Message, now, a.TeamID)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +315,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)
 
 func (s *Store) ListAddons() ([]Addon, error) {
 	rows, err := s.db.Query(`
-SELECT id, name, slug, type, status, container, host_port, username, password, database_name, image, message, created_at, updated_at
+SELECT ` + addonCols + `
 FROM addons
 WHERE status <> $1
 ORDER BY created_at DESC
@@ -280,7 +337,7 @@ ORDER BY created_at DESC
 
 func (s *Store) ListAddonsForAgent() ([]Addon, error) {
 	rows, err := s.db.Query(`
-SELECT id, name, slug, type, status, container, host_port, username, password, database_name, image, message, created_at, updated_at
+SELECT ` + addonCols + `
 FROM addons
 WHERE status IN ($1,$2,$3,$4)
 ORDER BY created_at ASC
@@ -308,7 +365,7 @@ func scanAddon(row addonScanner) (*Addon, error) {
 	var a Addon
 	err := row.Scan(
 		&a.ID, &a.Name, &a.Slug, &a.Type, &a.Status, &a.Container, &a.HostPort,
-		&a.Username, &a.Password, &a.Database, &a.Image, &a.Message, &a.CreatedAt, &a.UpdatedAt,
+		&a.Username, &a.Password, &a.Database, &a.Image, &a.Message, &a.CreatedAt, &a.UpdatedAt, &a.TeamID,
 	)
 	if err != nil {
 		return nil, err
@@ -320,21 +377,14 @@ func scanAddon(row addonScanner) (*Addon, error) {
 }
 
 func (s *Store) GetAddon(idOrSlug string) (*Addon, bool) {
-	var a Addon
-	err := s.db.QueryRow(`
-SELECT id, name, slug, type, status, container, host_port, username, password, database_name, image, message, created_at, updated_at
+	a, err := scanAddon(s.db.QueryRow(`
+SELECT ` + addonCols + `
 FROM addons WHERE id = $1 OR slug = $1
-`, idOrSlug).Scan(
-		&a.ID, &a.Name, &a.Slug, &a.Type, &a.Status, &a.Container, &a.HostPort,
-		&a.Username, &a.Password, &a.Database, &a.Image, &a.Message, &a.CreatedAt, &a.UpdatedAt,
-	)
+`, idOrSlug))
 	if err != nil {
 		return nil, false
 	}
-	a.PasswordSet = a.Password != ""
-	a.PasswordMask = maskSecret(a.Password)
-	a.EnvKey = DefaultEnvKey(a.Type)
-	return &a, true
+	return a, true
 }
 
 func (s *Store) UpdateAddon(id string, upd AddonUpdate) (*Addon, error) {
@@ -454,7 +504,7 @@ func (s *Store) ListAppAddons(appIDOrSlug string) ([]AddonAttachment, error) {
 	}
 	rows, err := s.db.Query(`
 SELECT aa.app_id, aa.addon_id, aa.env_key, aa.created_at,
-       a.id, a.name, a.slug, a.type, a.status, a.container, a.host_port, a.username, a.password, a.database_name, a.image, a.message, a.created_at, a.updated_at
+       a.id, a.name, a.slug, a.type, a.status, a.container, a.host_port, a.username, a.password, a.database_name, a.image, a.message, a.created_at, a.updated_at, a.team_id
 FROM app_addons aa
 JOIN addons a ON a.id = aa.addon_id
 WHERE aa.app_id = $1
@@ -471,7 +521,7 @@ ORDER BY aa.created_at ASC
 		if err := rows.Scan(
 			&att.AppID, &att.AddonID, &att.EnvKey, &att.CreatedAt,
 			&a.ID, &a.Name, &a.Slug, &a.Type, &a.Status, &a.Container, &a.HostPort,
-			&a.Username, &a.Password, &a.Database, &a.Image, &a.Message, &a.CreatedAt, &a.UpdatedAt,
+			&a.Username, &a.Password, &a.Database, &a.Image, &a.Message, &a.CreatedAt, &a.UpdatedAt, &a.TeamID,
 		); err != nil {
 			return nil, err
 		}

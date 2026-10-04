@@ -16,7 +16,7 @@ import (
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
-const Version = "0.11.0-dev"
+const Version = "0.13.0-dev"
 
 type Server struct {
 	Store      *store.Store
@@ -97,12 +97,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/agent/heartbeat", s.handleAgentHeartbeat)
 	mux.HandleFunc("GET /v1/agent/jobs/next", s.handleNextJob)
 	mux.HandleFunc("POST /v1/agent/deploys/{id}/events", s.handleDeployEvent)
+	s.registerAuthRoutes(mux)
+	s.registerTeamRoutes(mux)
 	s.registerAddonRoutes(mux)
+	s.registerModelRoutes(mux)
 	s.registerSecretRoutes(mux)
 	s.registerMetricRoutes(mux)
 	s.registerPreviewRoutes(mux)
 	s.registerScaleRoutes(mux)
-	return withCORS(mux)
+	return withCORS(s.withAuthMiddleware(mux))
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -123,10 +126,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		agentState = "connected"
 		msg = fmt.Sprintf("Agent %s on %s is connected.", agent.ID, agent.Hostname)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"product":       "Cloud with Baks",
 		"cli":           "baks",
-		"phase":         "richer-rollouts",
+		"phase":         "teams",
 		"controlPlane":  "ok",
 		"store":         "postgres",
 		"agent":         agentState,
@@ -138,13 +141,26 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"exampleAppURL": s.AppURL("hello"),
 		"github":        s.githubStatusPayload(),
 		"addons":        s.addonsStatusPayload(),
+		"models":        s.modelsStatusPayload(),
 		"secrets":       s.secretsStatusPayload(),
 		"metrics":       s.Store.MetricsStatusPayload(),
 		"previews":      s.policyStatusPayload(),
 		"scaling":       s.Store.ScalingStatusPayload(),
 		"rollouts":      s.Store.RolloutsStatusPayload(),
-		"message":       msg,
-	})
+		"teams":         s.Store.TeamsStatusPayload(),
+		"auth": map[string]any{
+			"required":     s.authRequired(),
+			"defaultToken": store.DefaultAPIToken,
+			"note":         "Pass Authorization: Bearer <token>. Soft mode maps unauthenticated local calls to dev@localhost / personal.",
+		},
+		"message": msg,
+	}
+	if a := authFrom(r); a != nil && a.User != nil {
+		payload["currentUser"] = a.User
+		payload["currentTeam"] = a.Team
+		payload["currentRole"] = a.Role
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) addonsStatusPayload() map[string]any {
@@ -164,7 +180,7 @@ func (s *Server) addonsStatusPayload() map[string]any {
 		"count":   len(addons),
 		"running": running,
 		"byType":  byType,
-		"note":    "Managed Postgres/Redis sidecars on baks-net; attach to apps to inject DATABASE_URL / REDIS_URL.",
+		"note":    "Managed Postgres/Redis/model sidecars on baks-net; attach to apps to inject DATABASE_URL / REDIS_URL / MODEL_URL.",
 	}
 }
 
@@ -192,9 +208,13 @@ func (s *Server) publicApp(app *store.App) *store.App {
 }
 
 func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return
+	}
 	_, _ = s.Store.ExpireDuePreviews()
 	includePreviews := r.URL.Query().Get("previews") == "1" || r.URL.Query().Get("previews") == "true"
-	apps, err := s.Store.ListApps()
+	apps, err := s.Store.ListAppsByTeam(auth.Team.ID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -210,7 +230,7 @@ func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, s.publicApp(a))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": out})
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "teamId": auth.Team.ID, "team": auth.Team.Slug})
 }
 
 func (s *Server) resolveApp(id string) (*store.App, bool) {
@@ -220,19 +240,34 @@ func (s *Server) resolveApp(id string) (*store.App, bool) {
 	return s.Store.GetAppBySlug(id)
 }
 
-func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
-	app, ok := s.resolveApp(r.PathValue("id"))
+func (s *Server) resolveAppForAuth(w http.ResponseWriter, r *http.Request, id string) (*store.App, *RequestAuth) {
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return nil, nil
+	}
+	app, ok := s.resolveApp(id)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "app not found"})
+		return nil, nil
+	}
+	if !s.canAccessApp(auth, app) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "app not found"})
+		return nil, nil
+	}
+	return app, auth
+}
+
+func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
+	app, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if app == nil {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.publicApp(app))
 }
 
 func (s *Server) handleAppLogs(w http.ResponseWriter, r *http.Request) {
-	app, ok := s.resolveApp(r.PathValue("id"))
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "app not found"})
+	app, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if app == nil {
 		return
 	}
 	container := app.Container
@@ -323,7 +358,11 @@ func (s *Server) handleAppLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
-	d, app, err := s.Store.CreateRollback(r.PathValue("id"))
+	app, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if app == nil {
+		return
+	}
+	d, app, err := s.Store.CreateRollback(app.ID)
 	if err != nil {
 		status := http.StatusBadRequest
 		if err.Error() == "app not found" {
@@ -336,6 +375,10 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAddDomain(w http.ResponseWriter, r *http.Request) {
+	checked, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if checked == nil {
+		return
+	}
 	var req struct {
 		Hostname string `json:"hostname"`
 		Domain   string `json:"domain"`
@@ -354,7 +397,7 @@ func (s *Server) handleAddDomain(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	app, err := s.Store.AddCustomDomain(r.PathValue("id"), hostname)
+	app, err := s.Store.AddCustomDomain(checked.ID, hostname)
 	if err != nil {
 		status := http.StatusBadRequest
 		if err.Error() == "app not found" {
@@ -380,7 +423,11 @@ func (s *Server) handleAddDomain(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRemoveDomain(w http.ResponseWriter, r *http.Request) {
-	app, err := s.Store.RemoveCustomDomain(r.PathValue("id"), r.PathValue("hostname"))
+	checked, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if checked == nil {
+		return
+	}
+	app, err := s.Store.RemoveCustomDomain(checked.ID, r.PathValue("hostname"))
 	if err != nil {
 		status := http.StatusBadRequest
 		if err.Error() == "app not found" {
@@ -393,28 +440,57 @@ func (s *Server) handleRemoveDomain(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListDeploys(w http.ResponseWriter, r *http.Request) {
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return
+	}
 	deploys, err := s.Store.ListDeploys()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	apps, _ := s.Store.ListAppsByTeam(auth.Team.ID)
+	allowed := map[string]bool{}
+	for _, a := range apps {
+		allowed[a.ID] = true
+	}
+	filtered := make([]store.Deploy, 0, len(deploys))
+	for _, d := range deploys {
+		if allowed[d.AppID] {
+			filtered = append(filtered, d)
+		}
+	}
 	hint := ""
-	if len(deploys) == 0 {
+	if len(filtered) == 0 {
 		hint = "No deploys yet. Run `baks deploy` from a project with a Dockerfile."
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deploys": deploys, "hint": hint})
+	writeJSON(w, http.StatusOK, map[string]any{"deploys": filtered, "hint": hint, "team": auth.Team.Slug})
 }
 
 func (s *Server) handleGetDeploy(w http.ResponseWriter, r *http.Request) {
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return
+	}
 	d, ok := s.Store.GetDeploy(r.PathValue("id"))
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "deploy not found"})
 		return
 	}
+	if app, ok := s.Store.GetApp(d.AppID); ok {
+		if !s.canAccessApp(auth, app) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "deploy not found"})
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, d)
 }
 
 func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return
+	}
 	ct := r.Header.Get("Content-Type")
 	var (
 		appName    string
@@ -549,7 +625,7 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 		if previewKey == "" {
 			previewKey = fmt.Sprintf("manual-%d", time.Now().UTC().Unix()%100000)
 		}
-		d, prev, err := s.queuePreviewDeploy(appName, previewKey, ref, env, port, healthPath, services, artifactID, fromGit, gitRepo, gitBranch)
+		d, prev, err := s.queuePreviewDeploy(appName, previewKey, ref, env, port, healthPath, services, artifactID, fromGit, gitRepo, gitBranch, auth.Team.ID)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -570,10 +646,14 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 
 	if fromGit {
 		app, ok := s.Store.GetAppBySlug(slug)
+		if ok && app != nil && !s.canAccessApp(auth, app) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "app belongs to another team"})
+			return
+		}
 		if !ok {
 			// Create + optional link
 			var err error
-			app, err = s.Store.CreateOrUpdateApp(appName, slug, port, healthPath, env)
+			app, err = s.Store.CreateOrUpdateApp(appName, slug, port, healthPath, env, auth.Team.ID)
 			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 				return
@@ -631,7 +711,13 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 	if ref == "" {
 		ref = "local"
 	}
-	app, err := s.Store.CreateOrUpdateApp(appName, slug, port, healthPath, env, services)
+	if existing, ok := s.Store.GetAppBySlug(slug); ok && existing != nil {
+		if !s.canAccessApp(auth, existing) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "app belongs to another team"})
+			return
+		}
+	}
+	app, err := s.Store.CreateOrUpdateApp(appName, slug, port, healthPath, env, auth.Team.ID, services)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

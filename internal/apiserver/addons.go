@@ -38,7 +38,11 @@ func (s *Server) mergeAddonEnv(appID string, env map[string]string) map[string]s
 }
 
 func (s *Server) handleListAddons(w http.ResponseWriter, r *http.Request) {
-	addons, err := s.Store.ListAddons()
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return
+	}
+	addons, err := s.Store.ListAddonsByTeam(auth.Team.ID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -47,10 +51,14 @@ func (s *Server) handleListAddons(w http.ResponseWriter, r *http.Request) {
 	for i := range addons {
 		out = append(out, addons[i].PublicWithURL())
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"addons": out})
+	writeJSON(w, http.StatusOK, map[string]any{"addons": out, "team": auth.Team.Slug})
 }
 
 func (s *Server) handleCreateAddon(w http.ResponseWriter, r *http.Request) {
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return
+	}
 	var req struct {
 		Name string `json:"name"`
 		Type string `json:"type"`
@@ -60,33 +68,48 @@ func (s *Server) handleCreateAddon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Type == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "type required (postgres|redis)"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "type required (postgres|redis|model)"})
 		return
 	}
-	a, err := s.Store.CreateAddon(req.Name, req.Type)
+	a, err := s.Store.CreateAddon(req.Name, req.Type, auth.Team.ID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	note := "Agent will pull the official image and start the sidecar on the baks-net Docker network."
+	if store.IsModelType(a.Type) {
+		note = "Agent will start the demo OpenAI-compatible model stub and publish a public HTTPS route."
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"addon": a.PublicWithURL(),
-		"note":  "Agent will pull the official image and start the sidecar on the baks-net Docker network.",
+		"note":  note,
 	})
 }
 
-func (s *Server) handleGetAddon(w http.ResponseWriter, r *http.Request) {
-	a, ok := s.Store.GetAddon(r.PathValue("id"))
-	if !ok {
+func (s *Server) resolveAddonForAuth(w http.ResponseWriter, r *http.Request, id string) (*store.Addon, *RequestAuth) {
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return nil, nil
+	}
+	a, ok := s.Store.GetAddon(id)
+	if !ok || !s.canAccessAddon(auth, a) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "addon not found"})
+		return nil, nil
+	}
+	return a, auth
+}
+
+func (s *Server) handleGetAddon(w http.ResponseWriter, r *http.Request) {
+	a, _ := s.resolveAddonForAuth(w, r, r.PathValue("id"))
+	if a == nil {
 		return
 	}
 	writeJSON(w, http.StatusOK, a.PublicWithURL())
 }
 
 func (s *Server) handleAddonCredentials(w http.ResponseWriter, r *http.Request) {
-	a, ok := s.Store.GetAddon(r.PathValue("id"))
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "addon not found"})
+	a, _ := s.resolveAddonForAuth(w, r, r.PathValue("id"))
+	if a == nil {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -103,7 +126,11 @@ func (s *Server) handleAddonCredentials(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDestroyAddon(w http.ResponseWriter, r *http.Request) {
-	a, err := s.Store.MarkAddonDestroying(r.PathValue("id"))
+	checked, _ := s.resolveAddonForAuth(w, r, r.PathValue("id"))
+	if checked == nil {
+		return
+	}
+	a, err := s.Store.MarkAddonDestroying(checked.ID)
 	if err != nil {
 		status := http.StatusBadRequest
 		if err.Error() == "addon not found" {
@@ -119,7 +146,11 @@ func (s *Server) handleDestroyAddon(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListAppAddons(w http.ResponseWriter, r *http.Request) {
-	atts, err := s.Store.ListAppAddons(r.PathValue("id"))
+	app, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if app == nil {
+		return
+	}
+	atts, err := s.Store.ListAppAddons(app.ID)
 	if err != nil {
 		status := http.StatusBadRequest
 		if err.Error() == "app not found" {
@@ -149,6 +180,10 @@ func (s *Server) handleListAppAddons(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAttachAddon(w http.ResponseWriter, r *http.Request) {
+	app, auth := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if app == nil {
+		return
+	}
 	var req struct {
 		AddonID string `json:"addonId"`
 		Addon   string `json:"addon"`
@@ -167,7 +202,12 @@ func (s *Server) handleAttachAddon(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "addonId required"})
 		return
 	}
-	att, err := s.Store.AttachAddon(r.PathValue("id"), addonRef, req.EnvKey)
+	addon, ok := s.Store.GetAddon(addonRef)
+	if !ok || !s.canAccessAddon(auth, addon) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "addon not found"})
+		return
+	}
+	att, err := s.Store.AttachAddon(app.ID, addon.ID, req.EnvKey)
 	if err != nil {
 		status := http.StatusBadRequest
 		if strings.Contains(err.Error(), "not found") {
@@ -187,8 +227,7 @@ func (s *Server) handleAttachAddon(w http.ResponseWriter, r *http.Request) {
 	if req.Restart != nil {
 		doRestart = *req.Restart
 	}
-	app, ok := s.resolveApp(r.PathValue("id"))
-	if ok && doRestart && app.Image != "" {
+	if doRestart && app.Image != "" {
 		env := s.mergeAddonEnv(app.ID, app.Env)
 		d, _, err := s.Store.CreateRestart(app.ID, env)
 		if err == nil {
@@ -200,7 +239,11 @@ func (s *Server) handleAttachAddon(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDetachAddon(w http.ResponseWriter, r *http.Request) {
-	if err := s.Store.DetachAddon(r.PathValue("id"), r.PathValue("addonId")); err != nil {
+	app, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if app == nil {
+		return
+	}
+	if err := s.Store.DetachAddon(app.ID, r.PathValue("addonId")); err != nil {
 		status := http.StatusBadRequest
 		if strings.Contains(err.Error(), "not found") {
 			status = http.StatusNotFound
@@ -209,8 +252,7 @@ func (s *Server) handleDetachAddon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{"detached": true}
-	app, ok := s.resolveApp(r.PathValue("id"))
-	if ok && app.Image != "" {
+	if app.Image != "" {
 		env := s.mergeAddonEnv(app.ID, app.Env)
 		// Remove the detached key if still present from old env map
 		if addon, aok := s.Store.GetAddon(r.PathValue("addonId")); aok {

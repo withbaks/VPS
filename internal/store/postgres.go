@@ -143,6 +143,10 @@ func Open(databaseURL, dataDir string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := s.EnsureDefaultTenancy(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("tenancy bootstrap: %w", err)
+	}
 	return s, nil
 }
 
@@ -229,10 +233,13 @@ func (s *Store) GetArtifact(id string) (*Artifact, bool) {
 	return &a, true
 }
 
-func (s *Store) CreateOrUpdateApp(name, slug string, port int, healthPath string, env map[string]string, services ...[]AppService) (*App, error) {
+func (s *Store) CreateOrUpdateApp(name, slug string, port int, healthPath string, env map[string]string, teamID string, services ...[]AppService) (*App, error) {
 	now := time.Now().UTC()
 	if env == nil {
 		env = map[string]string{}
+	}
+	if teamID == "" {
+		teamID = DefaultTeamID
 	}
 	envJSON, err := json.Marshal(env)
 	if err != nil {
@@ -282,9 +289,9 @@ WHERE id = $5
 
 	id := fmt.Sprintf("app_%d", now.UnixNano())
 	_, err = s.db.Exec(`
-INSERT INTO apps (id, name, slug, status, kind, url, port, host_port, health_path, env, previous_env, image, previous_image, container, replicas, services, custom_domains, github_repo, github_branch, github_webhook_secret, created_at, updated_at)
-VALUES ($1,$2,$3,'pending','production','',$4,0,$5,$6::jsonb,'{}'::jsonb,'','','',1,$7::jsonb,'[]'::jsonb,'','main','',$8,$8)
-`, id, name, slug, port, healthPath, string(envJSON), string(svcJSON), now)
+INSERT INTO apps (id, name, slug, status, kind, team_id, url, port, host_port, health_path, env, previous_env, image, previous_image, container, replicas, services, custom_domains, github_repo, github_branch, github_webhook_secret, created_at, updated_at)
+VALUES ($1,$2,$3,'pending','production',$4,'',$5,0,$6,$7::jsonb,'{}'::jsonb,'','','',1,$8::jsonb,'[]'::jsonb,'','main','',$9,$9)
+`, id, name, slug, teamID, port, healthPath, string(envJSON), string(svcJSON), now)
 	if err != nil {
 		return nil, err
 	}
@@ -294,6 +301,7 @@ VALUES ($1,$2,$3,'pending','production','',$4,0,$5,$6::jsonb,'{}'::jsonb,'','','
 		Slug:       slug,
 		Status:     "pending",
 		Kind:       "production",
+		TeamID:     teamID,
 		Port:       port,
 		HealthPath: healthPath,
 		Env:        env,
@@ -682,13 +690,13 @@ WHERE id=$14
 	return cloneDeploy(&d), cloneApp(&app), nil
 }
 
-const appCols = `id, name, slug, status, kind, url, port, host_port, health_path, env, previous_env, image, previous_image, container, replicas, replica_ports, containers, services, custom_domains, github_repo, github_branch, github_webhook_secret, parent_app_id, preview_key, preview_ref, expires_at, created_at, updated_at`
+const appCols = `id, name, slug, status, kind, team_id, url, port, host_port, health_path, env, previous_env, image, previous_image, container, replicas, replica_ports, containers, services, custom_domains, github_repo, github_branch, github_webhook_secret, parent_app_id, preview_key, preview_ref, expires_at, created_at, updated_at`
 
 func (s *Store) scanApp(row *sql.Row, app *App) error {
 	var envRaw, prevEnvRaw, domainsRaw, svcRaw, portsRaw, containersRaw []byte
 	var expires sql.NullTime
 	err := row.Scan(
-		&app.ID, &app.Name, &app.Slug, &app.Status, &app.Kind, &app.URL, &app.Port, &app.HostPort, &app.HealthPath,
+		&app.ID, &app.Name, &app.Slug, &app.Status, &app.Kind, &app.TeamID, &app.URL, &app.Port, &app.HostPort, &app.HealthPath,
 		&envRaw, &prevEnvRaw, &app.Image, &app.PreviousImage, &app.Container,
 		&app.Replicas, &portsRaw, &containersRaw, &svcRaw, &domainsRaw,
 		&app.GitHubRepo, &app.GitHubBranch, &app.GitHubWebhookSecret,
@@ -742,6 +750,16 @@ func (s *Store) ListApps() ([]App, error) {
 		return nil, err
 	}
 	defer rows.Close()
+	return s.collectApps(rows)
+}
+
+type appRows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+}
+
+func (s *Store) collectApps(rows appRows) ([]App, error) {
 	parents := map[string]string{}
 	var raw []App
 	for rows.Next() {
@@ -749,7 +767,7 @@ func (s *Store) ListApps() ([]App, error) {
 		var envRaw, prevEnvRaw, domainsRaw, svcRaw, portsRaw, containersRaw []byte
 		var expires sql.NullTime
 		if err := rows.Scan(
-			&app.ID, &app.Name, &app.Slug, &app.Status, &app.Kind, &app.URL, &app.Port, &app.HostPort, &app.HealthPath,
+			&app.ID, &app.Name, &app.Slug, &app.Status, &app.Kind, &app.TeamID, &app.URL, &app.Port, &app.HostPort, &app.HealthPath,
 			&envRaw, &prevEnvRaw, &app.Image, &app.PreviousImage, &app.Container,
 			&app.Replicas, &portsRaw, &containersRaw, &svcRaw, &domainsRaw,
 			&app.GitHubRepo, &app.GitHubBranch, &app.GitHubWebhookSecret,

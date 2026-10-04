@@ -32,7 +32,11 @@ func (s *Server) mergeRuntimeEnv(appID string, env map[string]string) map[string
 }
 
 func (s *Server) handleListSecrets(w http.ResponseWriter, r *http.Request) {
-	secrets, err := s.Store.ListSecrets(r.PathValue("id"))
+	app, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if app == nil {
+		return
+	}
+	secrets, err := s.Store.ListSecrets(app.ID)
 	if err != nil {
 		status := http.StatusBadRequest
 		if err.Error() == "app not found" {
@@ -48,6 +52,11 @@ func (s *Server) handleListSecrets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
+	appAuth, auth := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if appAuth == nil {
+		return
+	}
+	_ = auth
 	var req struct {
 		Key     string `json:"key"`
 		Value   string `json:"value"`
@@ -57,7 +66,7 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
-	sec, err := s.Store.SetSecret(r.PathValue("id"), req.Key, req.Value)
+	sec, err := s.Store.SetSecret(appAuth.ID, req.Key, req.Value)
 	if err != nil {
 		status := http.StatusBadRequest
 		if err.Error() == "app not found" {
@@ -76,10 +85,9 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
 	if req.Restart != nil {
 		doRestart = *req.Restart
 	}
-	app, ok := s.resolveApp(r.PathValue("id"))
-	if ok && doRestart && app.Image != "" {
-		env := s.mergeAddonEnv(app.ID, app.Env) // secrets merged at job claim
-		if d, _, err := s.Store.CreateRestart(app.ID, env); err == nil {
+	if doRestart && appAuth.Image != "" {
+		env := s.mergeAddonEnv(appAuth.ID, appAuth.Env) // secrets merged at job claim
+		if d, _, err := s.Store.CreateRestart(appAuth.ID, env); err == nil {
 			resp["restart"] = d
 			resp["note"] = "Encrypted and stored. Restart queued so the running app picks up " + sec.Key
 		}
@@ -88,11 +96,18 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRevealSecret(w http.ResponseWriter, r *http.Request) {
+	app, auth := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if app == nil {
+		return
+	}
 	actor := r.Header.Get("X-Baks-Actor")
+	if actor == "" && auth != nil && auth.User != nil {
+		actor = auth.User.Email
+	}
 	if actor == "" {
 		actor = "api"
 	}
-	plain, meta, err := s.Store.RevealSecret(r.PathValue("id"), r.PathValue("key"), actor)
+	plain, meta, err := s.Store.RevealSecret(app.ID, r.PathValue("key"), actor)
 	if err != nil {
 		status := http.StatusBadRequest
 		if strings.Contains(err.Error(), "not found") {
@@ -114,12 +129,16 @@ func (s *Server) handleRevealSecret(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUnsetSecret(w http.ResponseWriter, r *http.Request) {
+	app, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if app == nil {
+		return
+	}
 	restart := true
 	if r.URL.Query().Get("restart") == "false" {
 		restart = false
 	}
 	key := r.PathValue("key")
-	if err := s.Store.UnsetSecret(r.PathValue("id"), key); err != nil {
+	if err := s.Store.UnsetSecret(app.ID, key); err != nil {
 		status := http.StatusBadRequest
 		if strings.Contains(err.Error(), "not found") {
 			status = http.StatusNotFound
@@ -128,8 +147,7 @@ func (s *Server) handleUnsetSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{"unset": true, "key": key}
-	app, ok := s.resolveApp(r.PathValue("id"))
-	if ok && restart && app.Image != "" {
+	if restart && app.Image != "" {
 		env := s.mergeAddonEnv(app.ID, app.Env)
 		delete(env, key)
 		if d, _, err := s.Store.CreateRestart(app.ID, env); err == nil {

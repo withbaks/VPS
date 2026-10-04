@@ -137,24 +137,29 @@ WHERE id = $11
 		svcJSON = []byte("[]")
 	}
 
+	teamID := parent.TeamID
+	if teamID == "" {
+		teamID = DefaultTeamID
+	}
 	id := fmt.Sprintf("app_%d", now.UnixNano())
 	_, err = s.db.Exec(`
 INSERT INTO apps (
-  id, name, slug, status, kind, url, port, host_port, health_path,
+  id, name, slug, status, kind, team_id, url, port, host_port, health_path,
   env, previous_env, image, previous_image, container, services, custom_domains,
   github_repo, github_branch, github_webhook_secret,
   parent_app_id, preview_key, preview_ref, expires_at, created_at, updated_at
 ) VALUES (
-  $1,$2,$3,'pending','preview','',$4,0,$5,
-  $6::jsonb,'{}'::jsonb,'','','',$7::jsonb,'[]'::jsonb,
-  $8,$9,'',
-  $10,$11,$12,$13,$14,$14
+  $1,$2,$3,'pending','preview',$4,'',$5,0,$6,
+  $7::jsonb,'{}'::jsonb,'','','',$8::jsonb,'[]'::jsonb,
+  $9,$10,'',
+  $11,$12,$13,$14,$15,$15
 )
 ON CONFLICT (slug) DO UPDATE SET
   name = EXCLUDED.name,
   port = EXCLUDED.port,
   health_path = EXCLUDED.health_path,
   kind = 'preview',
+  team_id = EXCLUDED.team_id,
   parent_app_id = EXCLUDED.parent_app_id,
   preview_key = EXCLUDED.preview_key,
   preview_ref = EXCLUDED.preview_ref,
@@ -163,7 +168,7 @@ ON CONFLICT (slug) DO UPDATE SET
   github_branch = EXCLUDED.github_branch,
   status = 'pending',
   updated_at = EXCLUDED.updated_at
-`, id, slug, slug, port, healthPath, string(envJSON), string(svcJSON),
+`, id, slug, slug, teamID, port, healthPath, string(envJSON), string(svcJSON),
 		parent.GitHubRepo, parent.GitHubBranch, parent.ID, key, ref, expires, now)
 	if err != nil {
 		return nil, err
