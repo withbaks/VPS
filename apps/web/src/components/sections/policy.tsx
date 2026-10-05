@@ -1,55 +1,113 @@
 "use client";
 
+import Link from "next/link";
+import { GitBranchIcon, HourglassIcon, LayersIcon, EyeIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/layout/page-header";
 import { useDashboard } from "@/components/dashboard/provider";
+
+const rows = [
+  {
+    key: "branches",
+    label: "Production branches",
+    hint: "Refs that deploy to production",
+    icon: GitBranchIcon,
+  },
+  {
+    key: "pattern",
+    label: "Preview pattern",
+    hint: "Slug shape for PR previews",
+    icon: EyeIcon,
+  },
+  {
+    key: "ttl",
+    label: "Preview TTL",
+    hint: "Auto-teardown after idle time",
+    icon: HourglassIcon,
+  },
+  {
+    key: "rollout",
+    label: "Rollout default",
+    hint: "Strategy when replicas > 1",
+    icon: LayersIcon,
+  },
+] as const;
 
 export function PolicySection() {
   const { policy, status, previews } = useDashboard();
 
   const branches =
     policy?.productionBranches ??
-    status?.previews?.productionBranches ?? ["main", "master"];
+    status?.previews?.productionBranches ??
+    ["main", "master"];
   const ttl =
     policy?.previewTTLHours ?? status?.previews?.previewTTLHours ?? 72;
+  const strategy = status?.rollouts?.defaultWhenN ?? "rolling";
+
+  const values: Record<(typeof rows)[number]["key"], string> = {
+    branches: branches.join(", "),
+    pattern: "pr-N-app",
+    ttl: `${ttl}h`,
+    rollout: `${strategy} when N>1`,
+  };
 
   return (
-    <div className="animate-rise">
+    <div className="animate-rise space-y-4">
       <PageHeader
         title="Policy"
         description="Production branch rules and preview defaults for this control plane."
         badge={
-          <Badge variant="outline" className="rounded-md font-mono text-[11px]">
+          <Badge variant="outline" className="rounded-sm font-mono text-[11px]">
             {previews.length} active previews
           </Badge>
         }
+        actions={
+          <Link
+            href="/previews"
+            className="text-sm text-muted-foreground underline-offset-2 hover:underline"
+          >
+            View previews
+          </Link>
+        }
       />
 
-      <dl className="max-w-xl space-y-4 rounded-lg border border-border p-5 text-sm">
-        <div className="flex justify-between gap-3">
-          <dt className="text-muted-foreground">Production branches</dt>
-          <dd className="font-mono">{branches.join(", ")}</dd>
-        </div>
-        <div className="flex justify-between gap-3">
-          <dt className="text-muted-foreground">Preview pattern</dt>
-          <dd className="font-mono">pr-N-app</dd>
-        </div>
-        <div className="flex justify-between gap-3">
-          <dt className="text-muted-foreground">Preview TTL</dt>
-          <dd className="font-mono">{ttl}h</dd>
-        </div>
-        <div className="flex justify-between gap-3">
-          <dt className="text-muted-foreground">Rollout default</dt>
-          <dd className="font-mono">
-            {status?.rollouts?.defaultWhenN ?? "rolling"} when N&gt;1
-          </dd>
-        </div>
-        <p className="pt-2 text-sm leading-relaxed text-muted-foreground">
-          Branches listed above deploy to production. Other refs and{" "}
-          <code className="font-mono text-[0.9em]">baks deploy --preview</code>{" "}
+      <section className="max-w-xl glass-panel overflow-hidden rounded-xl">
+        <ul className="divide-y divide-hairline">
+          {rows.map((row) => (
+            <li
+              key={row.key}
+              className="flex items-start justify-between gap-4 px-3 py-3"
+            >
+              <div className="flex min-w-0 items-start gap-2.5">
+                <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-well ring-1 ring-hairline">
+                  <row.icon
+                    aria-hidden="true"
+                    className="size-3.5 text-muted-foreground"
+                  />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-foreground">
+                    {row.label}
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {row.hint}
+                  </p>
+                </div>
+              </div>
+              <p className="shrink-0 pt-0.5 text-right font-mono text-xs text-foreground">
+                {values[row.key]}
+              </p>
+            </li>
+          ))}
+        </ul>
+        <div className="border-t border-hairline bg-well/60 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+          Listed branches go to production. Other refs and{" "}
+          <code className="font-mono text-[0.95em] text-foreground">
+            baks deploy --preview
+          </code>{" "}
           land on ephemeral preview apps.
-        </p>
-      </dl>
+        </div>
+      </section>
     </div>
   );
 }

@@ -10,7 +10,6 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
-  CommandShortcut,
 } from "@/components/ui/command";
 import { flattenNavItems, navGroups } from "@/components/layout/nav-config";
 
@@ -21,7 +20,7 @@ type CommandMenuProps = {
 
 export function CommandMenu({ open, onOpenChange }: CommandMenuProps) {
   const router = useRouter();
-  const { setTheme, resolvedTheme } = useTheme();
+  const { setTheme } = useTheme();
 
   React.useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -38,8 +37,6 @@ export function CommandMenu({ open, onOpenChange }: CommandMenuProps) {
     onOpenChange(false);
     command();
   }
-
-  const nextTheme = resolvedTheme === "dark" ? "light" : "dark";
 
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
@@ -58,22 +55,38 @@ export function CommandMenu({ open, onOpenChange }: CommandMenuProps) {
                 onSelect={() => runCommand(() => router.push(item.href))}
                 aria-label={`Go to ${item.title}`}
               >
-                <item.icon aria-hidden="true" />
+                <item.icon
+                  className="size-4 text-muted-foreground"
+                  aria-hidden="true"
+                />
                 <span>{item.title}</span>
               </CommandItem>
             ))}
           </CommandGroup>
         ))}
-        <CommandGroup heading="Utilities">
+        <CommandGroup heading="Theme">
           <CommandItem
-            aria-label={`Switch to ${nextTheme} theme`}
-            onSelect={() => runCommand(() => setTheme(nextTheme))}
+            aria-label="Use system theme"
+            onSelect={() => runCommand(() => setTheme("system"))}
           >
-            Switch to {nextTheme} theme
-            <CommandShortcut>T</CommandShortcut>
+            System theme
           </CommandItem>
           <CommandItem
-            aria-label="Go to overview"
+            aria-label="Use light theme"
+            onSelect={() => runCommand(() => setTheme("light"))}
+          >
+            Light theme
+          </CommandItem>
+          <CommandItem
+            aria-label="Use dark theme"
+            onSelect={() => runCommand(() => setTheme("dark"))}
+          >
+            Dark theme
+          </CommandItem>
+        </CommandGroup>
+        <CommandGroup heading="Utilities">
+          <CommandItem
+            aria-label="Go to dashboard"
             onSelect={() =>
               runCommand(() => {
                 const first = flattenNavItems()[0];
@@ -81,7 +94,7 @@ export function CommandMenu({ open, onOpenChange }: CommandMenuProps) {
               })
             }
           >
-            Go to overview
+            Go to dashboard
           </CommandItem>
         </CommandGroup>
       </CommandList>

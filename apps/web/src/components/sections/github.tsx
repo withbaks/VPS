@@ -1,141 +1,274 @@
 "use client";
 
+import { FolderGit2Icon, KeyRoundIcon, Link2Icon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
+import { EmptyState } from "@/components/ui/empty-state";
 import { useDashboard } from "@/components/dashboard/provider";
 import { PageHeader } from "@/components/layout/page-header";
 
+const fieldClass =
+  "h-8 w-full rounded-md border border-hairline-strong bg-card px-2.5 font-mono text-sm text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40";
+
 export function GithubSection() {
   const {
-    github, repos, githubBusy, patInput, setPatInput, linkRepo, setLinkRepo, linkBranch, setLinkBranch, linkAppName, setLinkAppName, deployBusy, actionMsg, onConnectDev, onConnectPAT, onDisconnectGitHub, onLinkAndDeploy, githubOAuthStartURL,
+    github,
+    repos,
+    githubBusy,
+    patInput,
+    setPatInput,
+    linkRepo,
+    setLinkRepo,
+    linkBranch,
+    setLinkBranch,
+    linkAppName,
+    setLinkAppName,
+    deployBusy,
+    actionMsg,
+    onConnectDev,
+    onConnectPAT,
+    onDisconnectGitHub,
+    onLinkAndDeploy,
+    githubOAuthStartURL,
   } = useDashboard();
+
+  const connected = Boolean(github?.connected);
 
   return (
     <div className="animate-rise space-y-4">
       <PageHeader
         title="GitHub"
-        description="Connect OAuth, a personal access token, or fixture (dev) mode, then link a repo and deploy."
+        description="Connect, link a repo, then deploy from the control plane."
+        badge={
+          <Badge
+            variant="outline"
+            className="rounded-sm font-mono text-[11px]"
+          >
+            {connected ? `${github?.mode} · @${github?.login}` : "not connected"}
+          </Badge>
+        }
       />
-          <div className="mb-4 flex justify-end"><Badge variant="outline" className="w-fit rounded-md font-mono text-[11px]">
-              {github?.connected
-                ? `${github.mode} · @${github.login}`
-                : "not connected"}
-            </Badge>
-          </div>
 
-          {github?.note ? (
-            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-              {github.note}
-            </p>
-          ) : null}
-
-          <div className="mt-4 flex flex-wrap items-center gap-2">
-            <Button
-              className="rounded-none bg-primary text-primary-foreground hover:bg-primary/90"
-              disabled={githubBusy}
-              onClick={() => void onConnectDev()}
-            >
-              {githubBusy ? "Working…" : "Connect fixture (dev)"}
-            </Button>
-            {github?.oauthConfigured ? (
-              <Button
-                variant="outline"
-                className="rounded-none"
-                onClick={() => {
-                  window.location.href = githubOAuthStartURL();
-                }}
-              >
-                OAuth with GitHub
-              </Button>
-            ) : null}
-            {github?.connected ? (
-              <Button
-                variant="outline"
-                className="rounded-none"
-                disabled={githubBusy}
-                onClick={() => void onDisconnectGitHub()}
-              >
-                Disconnect
-              </Button>
-            ) : null}
-          </div>
-
-          <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
-            <input
-              type="password"
-              value={patInput}
-              onChange={(e) => setPatInput(e.target.value)}
-              placeholder="ghp_… personal access token"
-              disabled={githubBusy}
-              className="w-full rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px] sm:max-w-md"
+      <div className="grid min-w-0 gap-4 md:grid-cols-[1.2fr_1fr]">
+        <section className="glass-panel overflow-hidden rounded-xl">
+          <div className="flex items-center gap-2 border-b border-hairline px-3 py-2.5">
+            <FolderGit2Icon
+              aria-hidden="true"
+              className="size-4 text-muted-foreground"
             />
-            <Button
-              variant="outline"
-              className="rounded-none"
-              disabled={githubBusy || !patInput.trim()}
-              onClick={() => void onConnectPAT()}
-            >
-              Connect PAT
-            </Button>
+            <p className="text-sm font-medium text-foreground">Connection</p>
           </div>
 
-          {github?.connected ? (
-            <div className="mt-6 border-t border-border pt-5">
-              <p className="text-sm font-medium text-foreground">Link repo & deploy</p>
-              <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_8rem_8rem_auto]">
-                <select
-                  value={linkRepo}
-                  onChange={(e) => {
-                    setLinkRepo(e.target.value);
-                    const found = repos.find((r) => r.full_name === e.target.value);
-                    if (found?.default_branch) setLinkBranch(found.default_branch);
-                  }}
-                  className="rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px]"
-                >
-                  {repos.length === 0 ? (
-                    <option value="">No repos</option>
-                  ) : (
-                    repos.map((r) => (
-                      <option key={r.id} value={r.full_name}>
-                        {r.full_name}
-                        {r.fixture ? " (fixture)" : ""}
-                      </option>
-                    ))
-                  )}
-                </select>
-                <input
-                  type="text"
-                  value={linkBranch}
-                  onChange={(e) => setLinkBranch(e.target.value)}
-                  placeholder="branch"
-                  className="rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px]"
-                />
-                <input
-                  type="text"
-                  value={linkAppName}
-                  onChange={(e) => setLinkAppName(e.target.value)}
-                  placeholder="app name"
-                  className="rounded-none border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none ring-ring/50 focus:ring-[3px]"
-                />
+          {!connected ? (
+            <div className="space-y-4 p-3">
+              {github?.note ? (
+                <p className="rounded-md bg-well px-2.5 py-2 text-xs leading-relaxed text-muted-foreground ring-1 ring-hairline">
+                  {github.note}
+                </p>
+              ) : null}
+
+              <div className="flex flex-wrap gap-2">
+                {github?.oauthConfigured ? (
+                  <Button
+                    size="sm"
+                    disabled={githubBusy}
+                    onClick={() => {
+                      window.location.href = githubOAuthStartURL();
+                    }}
+                  >
+                    OAuth with GitHub
+                  </Button>
+                ) : null}
                 <Button
-                  className="rounded-none bg-primary text-primary-foreground hover:bg-primary/90"
-                  disabled={deployBusy || !linkRepo}
-                  onClick={() => void onLinkAndDeploy()}
+                  size="sm"
+                  variant={github?.oauthConfigured ? "outline" : "default"}
+                  disabled={githubBusy}
+                  onClick={() => void onConnectDev()}
                 >
-                  {deployBusy ? "Deploying…" : "Link & deploy"}
+                  {githubBusy ? "Working…" : "Connect fixture (dev)"}
                 </Button>
               </div>
-              {github.webhookURL ? (
-                <p className="mt-3 font-mono text-[11px] text-muted-foreground">
+
+              <div className="space-y-1.5 border-t border-hairline pt-3">
+                <label
+                  htmlFor="github-pat"
+                  className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"
+                >
+                  <KeyRoundIcon aria-hidden="true" className="size-3.5" />
+                  Personal access token
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <input
+                    id="github-pat"
+                    type="password"
+                    value={patInput}
+                    onChange={(e) => setPatInput(e.target.value)}
+                    placeholder="ghp_…"
+                    disabled={githubBusy}
+                    autoComplete="off"
+                    className={fieldClass}
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={githubBusy || !patInput.trim()}
+                    onClick={() => void onConnectPAT()}
+                  >
+                    Connect PAT
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm text-muted-foreground">
+                  Signed in as{" "}
+                  <span className="font-mono text-foreground">
+                    @{github?.login}
+                  </span>
+                  {github?.mode ? (
+                    <span className="text-muted-foreground">
+                      {" "}
+                      · {github.mode}
+                    </span>
+                  ) : null}
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={githubBusy}
+                  onClick={() => void onDisconnectGitHub()}
+                >
+                  Disconnect
+                </Button>
+              </div>
+              {github?.note ? (
+                <p className="text-xs text-muted-foreground">{github.note}</p>
+              ) : null}
+              {github?.webhookURL ? (
+                <p className="break-all font-mono text-[11px] text-muted-foreground">
                   webhook: {github.webhookURL}
                 </p>
               ) : null}
             </div>
-          ) : null}
+          )}
+        </section>
 
-          {actionMsg ? (
-            <p className="mt-3 font-mono text-xs text-foreground">{actionMsg}</p>
-          ) : null}
+        <section className="glass-panel overflow-hidden rounded-xl">
+          <div className="flex items-center gap-2 border-b border-hairline px-3 py-2.5">
+            <Link2Icon
+              aria-hidden="true"
+              className="size-4 text-muted-foreground"
+            />
+            <p className="text-sm font-medium text-foreground">
+              Link & deploy
+            </p>
+          </div>
+
+          {!connected ? (
+            <EmptyState
+              compact
+              icon={Link2Icon}
+              title="Connect GitHub first"
+              description="OAuth, PAT, or fixture mode unlocks repo linking."
+            />
+          ) : (
+            <div className="space-y-3 p-3">
+              <div className="space-y-1">
+                <label
+                  htmlFor="link-repo"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  Repository
+                </label>
+                <Combobox
+                  options={repos.map(
+                    (r: {
+                      id: string | number;
+                      full_name: string;
+                      fixture?: boolean;
+                      default_branch?: string;
+                    }) => ({
+                      value: r.full_name,
+                      label: r.full_name,
+                      description: r.fixture ? "fixture" : undefined,
+                    }),
+                  )}
+                  value={linkRepo || undefined}
+                  onValueChange={(fullName) => {
+                    setLinkRepo(fullName);
+                    const found = repos.find(
+                      (r: { full_name: string; default_branch?: string }) =>
+                        r.full_name === fullName,
+                    );
+                    if (found?.default_branch)
+                      setLinkBranch(found.default_branch);
+                  }}
+                  disabled={repos.length === 0}
+                  placeholder="Select repository"
+                  searchPlaceholder="Search repos…"
+                  emptyText="No repos found."
+                  aria-label="Repository"
+                />
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="link-branch"
+                    className="text-xs font-medium text-muted-foreground"
+                  >
+                    Branch
+                  </label>
+                  <input
+                    id="link-branch"
+                    type="text"
+                    value={linkBranch}
+                    onChange={(e) => setLinkBranch(e.target.value)}
+                    placeholder="main"
+                    className={fieldClass}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="link-app-name"
+                    className="text-xs font-medium text-muted-foreground"
+                  >
+                    App name
+                  </label>
+                  <input
+                    id="link-app-name"
+                    type="text"
+                    value={linkAppName}
+                    onChange={(e) => setLinkAppName(e.target.value)}
+                    placeholder="hello"
+                    className={fieldClass}
+                  />
+                </div>
+              </div>
+              <Button
+                size="sm"
+                className="w-full sm:w-auto"
+                disabled={deployBusy || !linkRepo}
+                onClick={() => void onLinkAndDeploy()}
+              >
+                {deployBusy ? "Deploying…" : "Link & deploy"}
+              </Button>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {actionMsg ? (
+        <p
+          className="font-mono text-xs text-foreground"
+          role="status"
+          aria-live="polite"
+        >
+          {actionMsg}
+        </p>
+      ) : null}
     </div>
   );
 }

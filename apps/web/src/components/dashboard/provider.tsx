@@ -73,6 +73,7 @@ import {
   type TeamMember,
   type TeamRecord,
 } from "@/lib/api";
+import { deriveFirstRunState } from "@/components/dashboard/first-run";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -409,6 +410,21 @@ function useDashboardState() {
     !!selectedApp?.previousImage ||
     !!selectedApp?.services?.some((s) => s.previousImage);
 
+  const deployOpenUrl = deploySuccess
+    ? preferredOpenURL(deploySuccess) || deploySuccess.url || null
+    : null;
+  const firstRun = deriveFirstRunState({
+    loadState: state,
+    agentConnected,
+    appsCount: apps.length,
+    status,
+    deploySuccessUrl: deployOpenUrl,
+    currentTeam,
+  });
+  const firstRunPhase = firstRun.phase;
+  const primaryCta = firstRun.primaryCta;
+  const hasApps = firstRun.hasApps;
+
   useEffect(() => {
     if (!selectedApp) return;
     const n = selectedApp.replicas && selectedApp.replicas > 0 ? selectedApp.replicas : 1;
@@ -580,15 +596,21 @@ function useDashboardState() {
     }
   }
 
-  async function onCreateAddon(type: "postgres" | "redis") {
+  async function onCreateAddon(type: "postgres" | "redis", name?: string) {
     setAddonBusy(true);
     setActionMsg("");
     try {
-      const res = await createAddon(type, addonName.trim() || type);
+      const base =
+        name?.trim() ||
+        (selectedApp
+          ? `${selectedApp.slug}-${type}`
+          : type);
+      const res = await createAddon(type, base);
       setActionMsg(
         `Created ${res.addon.type} addon ${res.addon.slug} [${res.addon.status}]`,
       );
       setAttachAddonSlug(res.addon.slug);
+      setAddonName("");
       const list = await fetchAddons();
       setAddons(list.addons.filter((a) => a.type !== "model"));
     } catch (err) {
@@ -687,14 +709,21 @@ function useDashboardState() {
     }
   }
 
-  async function onAttachAddon() {
-    if (!selectedApp || !attachAddonSlug) return;
+  async function onAttachAddon(addonSlug?: string, appSlug?: string) {
+    const targetAddon = (addonSlug || attachAddonSlug).trim();
+    const targetApp = (appSlug || selectedApp?.slug || "").trim();
+    if (!targetApp || !targetAddon) return;
     setAddonBusy(true);
     setActionMsg("");
     try {
-      const res = await attachAddon(selectedApp.slug, attachAddonSlug);
-      setActionMsg(res.note || `Attached ${attachAddonSlug}`);
-      const att = await fetchAppAddons(selectedApp.slug);
+      if (appSlug && appSlug !== selectedSlug) {
+        setSelectedSlug(appSlug);
+        setLogService("");
+      }
+      const res = await attachAddon(targetApp, targetAddon);
+      setActionMsg(res.note || `Attached ${targetAddon} to ${targetApp}`);
+      setAttachAddonSlug(targetAddon);
+      const att = await fetchAppAddons(targetApp);
       setAppAddons(att.addons);
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : "Attach failed");
@@ -992,6 +1021,7 @@ function useDashboardState() {
     newTeamName, setNewTeamName, teamBusy, selectedApp, agentConnected, canRollback,
     sessionReady, needsLogin, loginError, wizardOpen, setWizardOpen, deploySuccess,
     setDeploySuccess, onWizardSuccess, onDeployExampleQuick, refreshAppsAndDeploys,
+    firstRun, firstRunPhase, primaryCta, hasApps,
     onRollback, onScale, onAttachDomain, onConnectDev, onConnectPAT,
     onDisconnectGitHub, onLinkAndDeploy, onDestroyPreview, onCreateAddon, onDestroyAddon,
     onCreateModel, onStopModel, onAttachModel, onDetachModel, onAttachAddon, onDetachAddon,

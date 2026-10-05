@@ -21,12 +21,16 @@ type StatusPillProps = {
   spinning?: boolean;
 };
 
-const TONE_CLASS: Record<StatusTone, string> = {
-  good: "bg-status-good text-status-good-fg",
-  warn: "bg-status-warn text-status-warn-fg",
-  serious: "bg-status-serious text-status-serious-fg",
-  critical: "bg-status-critical text-status-critical-fg",
-  neutral: "bg-secondary text-secondary-foreground",
+/** Quiet solid chrome; tone lives on the icon only. */
+const PILL_BASE =
+  "bg-secondary text-muted-foreground ring-1 ring-hairline/70";
+
+const TONE_ICON: Record<StatusTone, string> = {
+  good: "text-status-good-fg",
+  warn: "text-status-warn-fg",
+  serious: "text-status-serious-fg",
+  critical: "text-status-critical-fg",
+  neutral: "text-muted-foreground",
 };
 
 function normalizeStatus(status: string): string {
@@ -148,18 +152,19 @@ export function StatusPill({
     <span
       className={cn(
         "inline-flex h-6 w-fit max-w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium capitalize",
-        TONE_CLASS[resolvedTone],
+        PILL_BASE,
         className,
       )}
     >
       <Icon
         className={cn(
           "size-3.5 shrink-0",
+          TONE_ICON[resolvedTone],
           shouldSpin && "motion-safe:animate-spin",
         )}
         aria-hidden
       />
-      <span className="truncate">{display}</span>
+      <span className="truncate text-foreground/80">{display}</span>
     </span>
   );
 }

@@ -29,7 +29,7 @@ function ShellWithAuth({ children }: { children: React.ReactNode }) {
 
   if (!sessionReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas px-4 text-foreground">
+      <div className="atmosphere-glow flex h-dvh items-center justify-center overflow-y-auto px-4 text-foreground">
         <p className="text-sm text-muted-foreground" role="status">
           Checking session...
         </p>

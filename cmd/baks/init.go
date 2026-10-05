@@ -26,13 +26,19 @@ type initOptions struct {
 	NoStart    bool
 	Force      bool
 	Mode       string // dev | systemd
+	TLSMode    string
+	BaseDomain string
+	ACMEEmail  string
 }
 
 func runInit(args []string) error {
 	opts := initOptions{
-		DataDir:   envOr("BAKS_DATA_DIR", defaultAPIDataDir()),
-		AgentHome: envOr("BAKS_AGENT_HOME", defaultAgentHome()),
-		Mode:      "dev",
+		DataDir:    envOr("BAKS_DATA_DIR", defaultAPIDataDir()),
+		AgentHome:  envOr("BAKS_AGENT_HOME", defaultAgentHome()),
+		Mode:       "dev",
+		TLSMode:    envOr("BAKS_TLS_MODE", "internal"),
+		BaseDomain: envOr("BAKS_BASE_DOMAIN", "localhost"),
+		ACMEEmail:  strings.TrimSpace(os.Getenv("BAKS_ACME_EMAIL")),
 	}
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -53,6 +59,9 @@ Flags:
   --data-dir DIR     API data dir (default %s)
   --agent-home DIR   Agent work dir (default %s)
   --env-file PATH    Where to write sourced env (default $data-dir/baks.env)
+  --tls MODE         internal | off | acme (default internal)
+  --domain HOST      BAKS_BASE_DOMAIN (required public DNS name when --tls acme)
+  --acme-email ADDR  Let's Encrypt account email (recommended with --tls acme)
   --skip-web         Do not start the dashboard
   --skip-doctor      Skip post-bootstrap doctor run
   --no-start         Only write env + build; do not start processes
@@ -83,6 +92,21 @@ Also: make bootstrap   or   scripts/install.sh
 			if i < len(args) {
 				opts.Root = args[i]
 			}
+		case "--tls":
+			i++
+			if i < len(args) {
+				opts.TLSMode = args[i]
+			}
+		case "--domain":
+			i++
+			if i < len(args) {
+				opts.BaseDomain = args[i]
+			}
+		case "--acme-email":
+			i++
+			if i < len(args) {
+				opts.ACMEEmail = args[i]
+			}
 		case "--skip-web":
 			opts.SkipWeb = true
 		case "--skip-doctor":
@@ -93,6 +117,13 @@ Also: make bootstrap   or   scripts/install.sh
 			opts.Force = true
 		case "--systemd":
 			opts.Mode = "systemd"
+		}
+	}
+
+	opts.TLSMode = normalizeInitTLSMode(opts.TLSMode)
+	if opts.TLSMode == "acme" {
+		if err := validateInitACMEDomain(opts.BaseDomain); err != nil {
+			return err
 		}
 	}
 
@@ -177,7 +208,13 @@ Also: make bootstrap   or   scripts/install.sh
 	if err := startDevProcess(opts, "agent", filepath.Join(opts.Root, "bin", "agent")); err != nil {
 		return fmt.Errorf("start agent: %w", err)
 	}
-	fmt.Println("  [ok] agent started (Caddy HTTPS :43180)")
+	fmt.Println("  [ok] agent started")
+	if opts.TLSMode == "acme" {
+		fmt.Printf("  [ok] edge TLS=acme on :%s / :%s (base %s)\n",
+			envOr("BAKS_PROXY_PORT", "443"), envOr("BAKS_HTTP_PORT", "80"), opts.BaseDomain)
+	} else {
+		fmt.Println("  [ok] edge HTTPS :43180 (internal CA)")
+	}
 
 	webStarted := false
 	if !opts.SkipWeb {
@@ -213,8 +250,33 @@ Also: make bootstrap   or   scripts/install.sh
 
 func writeEnvFile(opts initOptions) error {
 	dbURL := envOr("BAKS_DATABASE_URL", "postgres://baks:baks@127.0.0.1:43132/baks?sslmode=disable")
-	tlsMode := envOr("BAKS_TLS_MODE", "internal")
-	baseDomain := envOr("BAKS_BASE_DOMAIN", "localhost")
+	tlsMode := opts.TLSMode
+	if tlsMode == "" {
+		tlsMode = envOr("BAKS_TLS_MODE", "internal")
+	}
+	tlsMode = normalizeInitTLSMode(tlsMode)
+	baseDomain := opts.BaseDomain
+	if baseDomain == "" {
+		baseDomain = envOr("BAKS_BASE_DOMAIN", "localhost")
+	}
+	acmeEmail := opts.ACMEEmail
+	if acmeEmail == "" {
+		acmeEmail = strings.TrimSpace(os.Getenv("BAKS_ACME_EMAIL"))
+	}
+	if acmeEmail == "" {
+		acmeEmail = readEnvFileValue(opts.EnvFile, "BAKS_ACME_EMAIL")
+	}
+
+	proxyPort := "43180"
+	httpPort := "43181"
+	if tlsMode == "acme" {
+		proxyPort = envOr("BAKS_PROXY_PORT", "443")
+		httpPort = envOr("BAKS_HTTP_PORT", "80")
+	} else {
+		proxyPort = envOr("BAKS_PROXY_PORT", "43180")
+		httpPort = envOr("BAKS_HTTP_PORT", "43181")
+	}
+
 	agentToken := strings.TrimSpace(os.Getenv("BAKS_AGENT_TOKEN"))
 	if agentToken == "" {
 		agentToken = readEnvFileValue(opts.EnvFile, "BAKS_AGENT_TOKEN")
@@ -252,19 +314,42 @@ export BAKS_PUBLIC_URL='http://127.0.0.1:43122'
 export BAKS_DASHBOARD_URL=%q
 export BAKS_AGENT_ADDR=':43123'
 export BAKS_REGISTRY='127.0.0.1:43125'
-export BAKS_PROXY_PORT='43180'
-export BAKS_HTTP_PORT='43181'
+export BAKS_PROXY_PORT=%q
+export BAKS_HTTP_PORT=%q
 export BAKS_BASE_DOMAIN=%q
 export BAKS_TLS_MODE=%q
+export BAKS_ACME_EMAIL=%q
 export BAKS_MODEL_STUB_DIR=%q
 export BAKS_AGENT_TOKEN=%q
 export BAKS_AUTH_REQUIRED=%q
 export BAKS_ALLOW_DEV_LOGIN=%q
 export BAKS_GITHUB_WEBHOOK_SECRET=%q
 export NEXT_PUBLIC_BAKS_API_URL='http://127.0.0.1:43122'
-`, opts.EnvFile, dbURL, opts.DataDir, opts.AgentHome, dashboardURL, baseDomain, tlsMode, filepath.Join(opts.Root, "examples", "model-stub"), agentToken, authRequired, allowDevLogin, webhookSecret)
+`, opts.EnvFile, dbURL, opts.DataDir, opts.AgentHome, dashboardURL, proxyPort, httpPort, baseDomain, tlsMode, acmeEmail, filepath.Join(opts.Root, "examples", "model-stub"), agentToken, authRequired, allowDevLogin, webhookSecret)
 
 	return os.WriteFile(opts.EnvFile, []byte(content), 0o600)
+}
+
+func normalizeInitTLSMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "off", "http", "disabled", "none":
+		return "off"
+	case "acme", "letsencrypt", "le":
+		return "acme"
+	default:
+		return "internal"
+	}
+}
+
+func validateInitACMEDomain(domain string) error {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if d == "" {
+		return fmt.Errorf("--domain / BAKS_BASE_DOMAIN required for --tls acme")
+	}
+	if d == "localhost" || strings.HasSuffix(d, ".localhost") || d == "127.0.0.1" || d == "::1" {
+		return fmt.Errorf("domain %q is not valid for --tls acme (need a public DNS name)", domain)
+	}
+	return nil
 }
 
 func generateAgentToken() (string, error) {
@@ -603,6 +688,40 @@ func startDevProcess(opts initOptions, name, bin string) error {
 	if webhookSecret == "" {
 		webhookSecret = readEnvFileValue(opts.EnvFile, "BAKS_GITHUB_WEBHOOK_SECRET")
 	}
+	tlsMode := opts.TLSMode
+	if tlsMode == "" {
+		tlsMode = readEnvFileValue(opts.EnvFile, "BAKS_TLS_MODE")
+	}
+	if tlsMode == "" {
+		tlsMode = "internal"
+	}
+	baseDomain := opts.BaseDomain
+	if baseDomain == "" {
+		baseDomain = readEnvFileValue(opts.EnvFile, "BAKS_BASE_DOMAIN")
+	}
+	if baseDomain == "" {
+		baseDomain = "localhost"
+	}
+	proxyPort := readEnvFileValue(opts.EnvFile, "BAKS_PROXY_PORT")
+	httpPort := readEnvFileValue(opts.EnvFile, "BAKS_HTTP_PORT")
+	if proxyPort == "" {
+		if tlsMode == "acme" {
+			proxyPort = "443"
+		} else {
+			proxyPort = "43180"
+		}
+	}
+	if httpPort == "" {
+		if tlsMode == "acme" {
+			httpPort = "80"
+		} else {
+			httpPort = "43181"
+		}
+	}
+	acmeEmail := opts.ACMEEmail
+	if acmeEmail == "" {
+		acmeEmail = readEnvFileValue(opts.EnvFile, "BAKS_ACME_EMAIL")
+	}
 	cmd.Env = append(os.Environ(),
 		"BAKS_DATABASE_URL="+envOr("BAKS_DATABASE_URL", "postgres://baks:baks@127.0.0.1:43132/baks?sslmode=disable"),
 		"BAKS_DATA_DIR="+opts.DataDir,
@@ -611,10 +730,11 @@ func startDevProcess(opts initOptions, name, bin string) error {
 		"BAKS_API_ADDR=:43122",
 		"BAKS_AGENT_ADDR=:43123",
 		"BAKS_REGISTRY=127.0.0.1:43125",
-		"BAKS_PROXY_PORT=43180",
-		"BAKS_HTTP_PORT=43181",
-		"BAKS_BASE_DOMAIN="+envOr("BAKS_BASE_DOMAIN", "localhost"),
-		"BAKS_TLS_MODE="+envOr("BAKS_TLS_MODE", "internal"),
+		"BAKS_PROXY_PORT="+proxyPort,
+		"BAKS_HTTP_PORT="+httpPort,
+		"BAKS_BASE_DOMAIN="+baseDomain,
+		"BAKS_TLS_MODE="+tlsMode,
+		"BAKS_ACME_EMAIL="+acmeEmail,
 		"BAKS_PUBLIC_URL=http://127.0.0.1:43122",
 		"BAKS_DASHBOARD_URL=http://127.0.0.1:43121",
 		"BAKS_MODEL_STUB_DIR="+filepath.Join(opts.Root, "examples", "model-stub"),

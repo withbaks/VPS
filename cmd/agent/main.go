@@ -23,7 +23,7 @@ func main() {
 		}
 	}
 
-	proxyPort := 43180
+	proxyPort := 0
 	if v := os.Getenv("BAKS_PROXY_PORT"); v != "" {
 		if p, err := strconv.Atoi(v); err == nil {
 			proxyPort = p
@@ -46,12 +46,13 @@ func main() {
 		HTTPPort:     httpPort,
 		BaseDomain:   envOr("BAKS_BASE_DOMAIN", "localhost"),
 		TLSMode:      envOr("BAKS_TLS_MODE", "internal"),
+		ACMEEmail:    strings.TrimSpace(os.Getenv("BAKS_ACME_EMAIL")),
 		ListenAddr:   envOr("BAKS_AGENT_ADDR", ":43123"),
 		PollInterval: 2 * time.Second,
 	}
 
 	if cfg.AgentToken == "" {
-		fmt.Fprintf(os.Stderr, "warning: BAKS_AGENT_TOKEN unset — control plane will reject agent calls (run baks init)\n")
+		fmt.Fprintf(os.Stderr, "warning: BAKS_AGENT_TOKEN unset - control plane will reject agent calls (run baks init)\n")
 	}
 
 	if err := agent.Run(cfg); err != nil {
@@ -61,7 +62,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Print(`baks-agent — Cloud with Baks VPS daemon
+	fmt.Print(`baks-agent - Cloud with Baks VPS daemon
 
 Usage:
   baks-agent
@@ -79,10 +80,11 @@ Environment:
   BAKS_AGENT_HOME    Work directory (default ~/.local/share/baks/agent)
   BAKS_AGENT_ADDR    Local log HTTP listen addr (default :43123)
   BAKS_REGISTRY      Local registry host:port (default 127.0.0.1:43125)
-  BAKS_PROXY_PORT    Caddy HTTPS listen port (default 43180)
-  BAKS_HTTP_PORT     Optional HTTP port when TLS on (default proxy+1)
-  BAKS_BASE_DOMAIN   Base domain for apps (default localhost)
+  BAKS_PROXY_PORT    Caddy HTTPS port (default 43180; 443 when TLS=acme)
+  BAKS_HTTP_PORT     HTTP port when TLS on (default proxy+1; 80 when TLS=acme)
+  BAKS_BASE_DOMAIN   Base domain for apps (default localhost; required public DNS for acme)
   BAKS_TLS_MODE      internal | off | acme (default internal)
+  BAKS_ACME_EMAIL    Let's Encrypt account email (recommended for acme)
 `)
 }
 

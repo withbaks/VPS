@@ -28,21 +28,34 @@ type Server struct {
 }
 
 func New(st *store.Store, baseDomain string, proxyPort int, tlsMode string) *Server {
-	if baseDomain == "" {
+	tlsMode = normalizeTLSMode(tlsMode)
+	if tlsMode == "acme" {
+		if baseDomain == "" {
+			baseDomain = strings.TrimSpace(os.Getenv("BAKS_BASE_DOMAIN"))
+		}
+	} else if baseDomain == "" {
 		baseDomain = "localhost"
 	}
-	if proxyPort == 0 {
-		proxyPort = 43180
-	}
-	tlsMode = normalizeTLSMode(tlsMode)
 	httpPort := 0
 	if v := strings.TrimSpace(os.Getenv("BAKS_HTTP_PORT")); v != "" {
 		if p, err := strconv.Atoi(v); err == nil {
 			httpPort = p
 		}
 	}
-	if httpPort == 0 && tlsMode != "off" {
-		httpPort = proxyPort + 1
+	if tlsMode == "acme" {
+		if proxyPort == 0 {
+			proxyPort = 443
+		}
+		if httpPort == 0 {
+			httpPort = 80
+		}
+	} else {
+		if proxyPort == 0 {
+			proxyPort = 43180
+		}
+		if httpPort == 0 && tlsMode != "off" {
+			httpPort = proxyPort + 1
+		}
 	}
 	return &Server{
 		Store:      st,
@@ -92,7 +105,12 @@ func (s *Server) tlsNote() string {
 	case "off":
 		return "TLS disabled - apps served over plain HTTP."
 	case "acme":
-		return "TLS mode=acme - Caddy will attempt public Let's Encrypt. Requires public DNS pointing at this host and inbound HTTP/HTTPS. Not practical on most cloud agent VMs."
+		email := strings.TrimSpace(os.Getenv("BAKS_ACME_EMAIL"))
+		note := "TLS mode=acme - Caddy obtains public Let's Encrypt certs (HTTP-01). Point DNS A/AAAA for *." + s.BaseDomain + " (or each app slug) at this host; open inbound TCP 80 and 443."
+		if email == "" {
+			note += " Set BAKS_ACME_EMAIL for Let's Encrypt account recovery."
+		}
+		return note
 	default:
 		return "TLS mode=internal - Caddy issues certs from its local CA. Trust the agent CA (see BAKS_AGENT_HOME/caddy/data/caddy/pki/authorities/local/root.crt) or use curl -k. This is not public Let's Encrypt."
 	}

@@ -15,12 +15,12 @@ type PercentMeterProps = {
 };
 
 const FILL_CLASS: Record<StatusTone | "primary", string> = {
-  primary: "bg-highlight",
-  good: "bg-status-good-fg",
-  warn: "bg-status-warn-fg",
-  serious: "bg-status-serious-fg",
-  critical: "bg-status-critical-fg",
-  neutral: "bg-muted-foreground",
+  primary: "text-muted-foreground",
+  good: "text-status-good-fg",
+  warn: "text-status-warn-fg",
+  serious: "text-status-serious-fg",
+  critical: "text-status-critical-fg",
+  neutral: "text-muted-foreground",
 };
 
 function clampPercent(value: number): number {
@@ -86,8 +86,8 @@ export function PercentMeter({
       )}
       <div
         className={cn(
-          "overflow-hidden rounded-none bg-border",
-          size === "md" ? "h-1.5" : "h-1",
+          "overflow-hidden rounded-md bg-border/80",
+          size === "md" ? "h-2" : "h-1.5",
         )}
         role="progressbar"
         aria-valuemin={0}
@@ -97,7 +97,7 @@ export function PercentMeter({
       >
         <div
           className={cn(
-            "h-full rounded-none motion-safe:transition-[width] motion-safe:duration-300 motion-safe:ease-out",
+            "meter-pixel h-full rounded-md motion-safe:transition-[width] motion-safe:duration-300 motion-safe:ease-out",
             FILL_CLASS[tone],
           )}
           style={{ width: `${pct}%` }}

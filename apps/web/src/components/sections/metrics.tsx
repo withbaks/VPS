@@ -1,12 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronDownIcon } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { ActivityIcon, ChevronDownIcon } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { useDashboard } from "@/components/dashboard/provider";
 import { PageHeader } from "@/components/layout/page-header";
 import { TrendSparkline } from "@/components/dashboard/sparkline";
 import { PercentMeter } from "@/components/dashboard/percent-meter";
+import { PhaseEmptyState } from "@/components/dashboard/happy-path";
 import {
   StatusPill,
   type StatusTone,
@@ -53,13 +54,13 @@ function MetricRow({
   const panelId = `metrics-trends-${label.replace(/\s+/g, "-")}`;
 
   return (
-    <li className="rounded-xl bg-card px-4 py-4 ring-1 ring-foreground/10">
+    <li className="glass-panel rounded-xl px-4 py-4">
       <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
-            <p className="font-mono text-sm text-foreground">{label}</p>
+            <p className="truncate font-mono text-sm text-foreground">{label}</p>
             {collecting ? (
-              <span className="mt-1 inline-flex items-center gap-1.5 rounded-none bg-highlight px-1.5 py-0.5 font-mono text-[10px] font-medium text-highlight-foreground">
+              <span className="mt-1 inline-flex items-center gap-1.5 rounded-md bg-highlight px-1.5 py-0.5 font-mono text-[10px] font-medium text-highlight-foreground">
                 live
               </span>
             ) : null}
@@ -94,7 +95,7 @@ function MetricRow({
 
         <button
           type="button"
-          className="inline-flex w-fit items-center gap-1 font-mono text-[11px] text-avni hover:underline"
+          className="inline-flex w-fit items-center gap-1 font-mono text-[11px] text-muted-foreground hover:underline"
           aria-expanded={expanded}
           aria-controls={panelId}
           onClick={() => setExpanded((v) => !v)}
@@ -110,7 +111,7 @@ function MetricRow({
         </button>
 
         {expanded ? (
-          <div id={panelId} className="space-y-4 border-t border-border pt-4">
+          <div id={panelId} className="space-y-4 border-t border-hairline pt-4">
             <p className="font-mono text-[11px] text-muted-foreground">
               {sampleCount} samples
               {newestAt
@@ -168,6 +169,7 @@ function MetricRow({
 export function MetricsSection() {
   const {
     selectedApp, status, metricsSeries, metricsError, formatBytes,
+    firstRun, setWizardOpen, agentConnected,
   } = useDashboard();
 
   return (
@@ -175,39 +177,29 @@ export function MetricsSection() {
       <PageHeader
         title="Metrics"
         description="CPU, memory, and restart counts from Docker stats on the VPS agent."
+        appSelect
       />
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        {selectedApp ? (
-          <Badge variant="outline" className="rounded-md font-mono text-[11px]">
-            {selectedApp.slug}
-          </Badge>
-        ) : null}
-      </div>
 
       {!selectedApp ? (
-        <p className="mt-4 font-mono text-[11px] text-muted-foreground">
-          Select an app above to view metrics.
-        </p>
+        <PhaseEmptyState
+          firstRun={firstRun}
+          onDeployClick={() => setWizardOpen(true)}
+          deployDisabled={!agentConnected}
+        />
       ) : metricsError ? (
         <div className="mt-4 space-y-2 rounded-xl border border-status-critical/40 bg-status-critical/30 px-4 py-3">
           <StatusPill status="failed" label="metrics error" />
           <p className="text-sm text-status-critical-fg">{metricsError}</p>
         </div>
       ) : metricsSeries.length === 0 ? (
-        <div className="mt-5 rounded-xl border border-dashed border-border bg-well px-5 py-6">
-          <div className="mb-2 h-1 w-8 rounded-none bg-highlight" aria-hidden="true" />
-          <p className="text-sm text-muted-foreground">
-            No samples for{" "}
-            <code className="font-mono text-xs">{selectedApp.slug}</code> yet.
-            Deploy the app and keep the agent running - try{" "}
-            <code className="font-mono text-xs">
-              baks metrics --app {selectedApp.slug}
-            </code>
-            .
-          </p>
-        </div>
+        <EmptyState
+          icon={ActivityIcon}
+          title="No samples yet"
+          description={`Deploy ${selectedApp.slug} and keep the agent running to collect CPU and memory.`}
+          hint={`baks metrics --app ${selectedApp.slug}`}
+        />
       ) : (
-        <ul className="mt-5 space-y-4">
+        <ul className="mt-3 space-y-4">
           {metricsSeries.map((series) => {
             const cur = series.current;
             const label = series.service

@@ -1,152 +1,261 @@
 "use client";
 
+import { UserPlusIcon, UsersIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
+import { EmptyState } from "@/components/ui/empty-state";
 import { useDashboard } from "@/components/dashboard/provider";
 import { PageHeader } from "@/components/layout/page-header";
 
+const fieldClass =
+  "h-8 w-full rounded-md border border-hairline-strong bg-card px-2.5 text-sm text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40";
+
 export function TeamsSection() {
   const {
-    authUser, currentTeam, members, loginEmail, setLoginEmail, loginName, setLoginName, inviteEmail, setInviteEmail, newTeamName, setNewTeamName, teamBusy, teams, status, handleDevLogin, handleSwitchTeam, handleInviteMember, handleCreateTeam, handleLogout, getStoredToken,
+    authUser,
+    currentTeam,
+    members,
+    loginEmail,
+    setLoginEmail,
+    loginName,
+    setLoginName,
+    inviteEmail,
+    setInviteEmail,
+    newTeamName,
+    setNewTeamName,
+    teamBusy,
+    teams,
+    status,
+    handleDevLogin,
+    handleSwitchTeam,
+    handleInviteMember,
+    handleCreateTeam,
+    handleLogout,
+    getStoredToken,
   } = useDashboard();
 
   return (
     <div className="animate-rise space-y-4">
       <PageHeader
         title="Teams"
-        description="Multi-user access with owner/member roles. Apps, addons, and models stay scoped to the active team."
+        description="Members and roles. Apps and data stay scoped to the active team."
+        badge={
+          <Badge variant="outline" className="rounded-sm font-mono text-[11px]">
+            {authUser
+              ? `${authUser.email} · ${currentTeam || "no team"}`
+              : "signed out"}
+          </Badge>
+        }
       />
-          <div className="mb-4 flex justify-end"><Badge variant="outline" className="w-fit rounded-md font-mono text-[11px]">
-              {authUser
-                ? `${authUser.email} · ${currentTeam || "no team"}`
-                : "signed out"}
-            </Badge>
-          </div>
 
-          <div className="mt-5 grid gap-4 sm:grid-cols-2">
-            <div className="space-y-3">
-              <label className="block text-xs font-medium text-muted-foreground">
-                Dev login (email + name)
-              </label>
-              <div className="flex flex-wrap gap-2">
+      <div className="grid min-w-0 gap-4 md:grid-cols-2">
+        <section className="glass-panel overflow-hidden rounded-xl">
+          <div className="border-b border-hairline px-3 py-2.5">
+            <h2 className="text-sm font-semibold text-foreground">Session</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Sign in with any email and name for this browser.
+            </p>
+          </div>
+          <div className="space-y-2 px-3 py-3">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label
+                  htmlFor="team-login-email"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  Email
+                </label>
                 <input
+                  id="team-login-email"
                   value={loginEmail}
                   onChange={(e) => setLoginEmail(e.target.value)}
-                  className="min-w-[12rem] flex-1 rounded-none border border-border bg-background px-3 py-2 font-mono text-sm"
+                  className={`${fieldClass} font-mono`}
                   placeholder="you@example.com"
-                  aria-label="Email"
                 />
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor="team-login-name"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  Name
+                </label>
                 <input
+                  id="team-login-name"
                   value={loginName}
                   onChange={(e) => setLoginName(e.target.value)}
-                  className="min-w-[8rem] flex-1 rounded-none border border-border bg-background px-3 py-2 font-mono text-sm"
+                  className={fieldClass}
                   placeholder="You"
-                  aria-label="Name"
                 />
-                <Button
-                  disabled={teamBusy || !loginEmail.trim() || !loginName.trim()}
-                  onClick={() => void handleDevLogin()}
-                  className="rounded-none"
-                >
-                  {teamBusy ? "..." : "Sign in"}
-                </Button>
-                {authUser ? (
-                  <Button
-                    variant="outline"
-                    className="rounded-none"
-                    onClick={handleLogout}
-                  >
-                    Sign out
-                  </Button>
-                ) : null}
               </div>
-              <p className="font-mono text-[11px] text-muted-foreground">
-                token {getStoredToken() ? "stored" : "none"} · default{" "}
-                {status?.auth?.defaultToken ? "baks_dev_token_..." : "-"}
-              </p>
             </div>
-
-            <div className="space-y-3">
-              <label className="block text-xs font-medium text-muted-foreground">
-                Active team
-              </label>
-              <select
-                value={currentTeam}
-                onChange={(e) => void handleSwitchTeam(e.target.value)}
-                className="w-full rounded-none border border-border bg-background px-3 py-2 font-mono text-sm"
-                disabled={teamBusy || teams.length === 0}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                disabled={teamBusy || !loginEmail.trim() || !loginName.trim()}
+                onClick={() => void handleDevLogin()}
               >
-                {teams.length === 0 ? (
-                  <option value="">No teams</option>
-                ) : (
-                  teams.map((t) => (
-                    <option key={t.id} value={t.slug}>
-                      {t.slug} · {t.role || "member"} · {t.name}
-                    </option>
-                  ))
-                )}
-              </select>
-              <div className="flex flex-wrap gap-2">
-                <input
-                  value={newTeamName}
-                  onChange={(e) => setNewTeamName(e.target.value)}
-                  className="min-w-[10rem] flex-1 rounded-none border border-border bg-background px-3 py-2 text-sm"
-                  placeholder="New team name"
-                />
-                <Button
-                  variant="outline"
-                  className="rounded-none"
-                  disabled={teamBusy || !newTeamName.trim()}
-                  onClick={() => void handleCreateTeam()}
-                >
-                  Create team
+                {teamBusy ? "…" : "Sign in"}
+              </Button>
+              {authUser ? (
+                <Button size="sm" variant="outline" onClick={handleLogout}>
+                  Sign out
                 </Button>
-              </div>
+              ) : null}
+            </div>
+            <p className="font-mono text-[11px] text-muted-foreground">
+              token {getStoredToken() ? "stored" : "none"}
+              {status?.auth?.defaultToken ? " · default available" : ""}
+            </p>
+          </div>
+        </section>
+
+        <section className="glass-panel overflow-hidden rounded-xl">
+          <div className="border-b border-hairline px-3 py-2.5">
+            <h2 className="text-sm font-semibold text-foreground">Active team</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Switch scope or create another team.
+            </p>
+          </div>
+          <div className="space-y-2 px-3 py-3">
+            <div className="space-y-1">
+              <label
+                htmlFor="active-team"
+                className="text-xs font-medium text-muted-foreground"
+              >
+                Team
+              </label>
+              <Combobox
+                options={teams.map(
+                  (t: {
+                    id: string;
+                    slug: string;
+                    name: string;
+                    role?: string;
+                  }) => ({
+                    value: t.slug,
+                    label: t.name,
+                    description: `${t.slug}${t.role ? ` · ${t.role}` : ""}`,
+                  }),
+                )}
+                value={currentTeam || undefined}
+                onValueChange={(slug) => void handleSwitchTeam(slug)}
+                disabled={teamBusy || teams.length === 0}
+                placeholder="Select team"
+                searchPlaceholder="Search teams…"
+                emptyText="No teams found."
+                aria-label="Active team"
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <label htmlFor="new-team-name" className="sr-only">
+                New team name
+              </label>
+              <input
+                id="new-team-name"
+                value={newTeamName}
+                onChange={(e) => setNewTeamName(e.target.value)}
+                className={`min-w-[10rem] flex-1 ${fieldClass}`}
+                placeholder="New team name"
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={teamBusy || !newTeamName.trim()}
+                onClick={() => void handleCreateTeam()}
+              >
+                Create
+              </Button>
             </div>
           </div>
+        </section>
 
-          <div className="mt-5 grid gap-4 sm:grid-cols-2">
+        <section className="glass-panel overflow-hidden rounded-xl md:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-3 py-2.5">
             <div>
-              <h3 className="text-lg text-foreground">Members</h3>
-              <ul className="mt-2 space-y-1 font-mono text-xs text-muted-foreground">
-                {members.length === 0 ? (
-                  <li>No members loaded</li>
-                ) : (
-                  members.map((m) => (
-                    <li key={m.userId}>
-                      {m.email} · {m.role}
-                      {m.name ? ` · ${m.name}` : ""}
+              <h2 className="text-sm font-semibold text-foreground">Members</h2>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                People on {currentTeam || "this team"}.
+              </p>
+            </div>
+            <UsersIcon
+              aria-hidden="true"
+              className="size-3.5 text-muted-foreground"
+            />
+          </div>
+
+          <div className="grid min-w-0 gap-0 md:grid-cols-[1.2fr_1fr]">
+            <ul className="divide-y divide-hairline">
+              {members.length === 0 ? (
+                <li>
+                  <EmptyState
+                    compact
+                    icon={UsersIcon}
+                    title="No members yet"
+                    description="Invite someone with the form on the right."
+                  />
+                </li>
+              ) : (
+                members.map((m) => (
+                    <li
+                      key={m.userId}
+                      className="flex items-center justify-between gap-2 px-3 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-foreground">
+                          {m.name || m.email || m.userId}
+                        </p>
+                        <p className="truncate font-mono text-[11px] text-muted-foreground">
+                          {m.email || "no email"}
+                        </p>
+                      </div>
+                      <Badge
+                        variant="outline"
+                        className="shrink-0 rounded-sm capitalize"
+                      >
+                        {m.role}
+                      </Badge>
                     </li>
                   ))
-                )}
-              </ul>
-            </div>
-            <div className="space-y-2">
-              <h3 className="text-lg text-foreground">Invite</h3>
+              )}
+            </ul>
+
+            <div className="border-t border-hairline px-3 py-3 lg:border-l lg:border-t-0">
+              <div className="mb-2 flex items-center gap-1.5">
+                <UserPlusIcon
+                  aria-hidden="true"
+                  className="size-3.5 text-muted-foreground"
+                />
+                <h3 className="text-sm font-semibold text-foreground">Invite</h3>
+              </div>
               <div className="flex flex-wrap gap-2">
+                <label htmlFor="invite-email" className="sr-only">
+                  Invite email
+                </label>
                 <input
+                  id="invite-email"
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
-                  className="min-w-[12rem] flex-1 rounded-none border border-border bg-background px-3 py-2 font-mono text-sm"
+                  className={`min-w-[12rem] flex-1 ${fieldClass} font-mono`}
                   placeholder="teammate@example.com"
                 />
                 <Button
-                  className="rounded-none"
+                  size="sm"
                   disabled={teamBusy || !inviteEmail.trim() || !currentTeam}
                   onClick={() => void handleInviteMember()}
                 >
-                  Add member
+                  Add
                 </Button>
               </div>
-              <p className="text-xs text-muted-foreground">
-                Creates the user if needed (dev-friendly). They can{" "}
-                <code className="font-mono">
-                  baks login --email you@example.com --name You
-                </code>{" "}
-                and switch to this team.
+              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                Creates the user if needed. They sign in with the same email,
+                then switch to this team.
               </p>
             </div>
           </div>
+        </section>
+      </div>
     </div>
   );
 }

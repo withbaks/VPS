@@ -31,22 +31,57 @@ type Proxy struct {
 	httpPort   int
 	baseDomain string
 	tlsMode    string
+	acmeEmail  string
 	routes     map[string]route
 	cmd        *exec.Cmd
 }
 
 func NewProxy(dir string, listenPort, httpPort int, baseDomain, tlsMode string) *Proxy {
-	tlsMode = normalizeTLSMode(tlsMode)
-	if httpPort == 0 && tlsMode != TLSModeOff {
+	return NewProxyOpts(ProxyOpts{
+		Dir:        dir,
+		ListenPort: listenPort,
+		HTTPPort:   httpPort,
+		BaseDomain: baseDomain,
+		TLSMode:    tlsMode,
+	})
+}
+
+type ProxyOpts struct {
+	Dir        string
+	ListenPort int
+	HTTPPort   int
+	BaseDomain string
+	TLSMode    string
+	ACMEEmail  string
+}
+
+func NewProxyOpts(opts ProxyOpts) *Proxy {
+	tlsMode := normalizeTLSMode(opts.TLSMode)
+	listenPort := opts.ListenPort
+	httpPort := opts.HTTPPort
+	if tlsMode == TLSModeACME {
+		if listenPort == 0 {
+			listenPort = 443
+		}
+		if httpPort == 0 {
+			httpPort = 80
+		}
+	} else if httpPort == 0 && tlsMode != TLSModeOff {
+		if listenPort == 0 {
+			listenPort = 43180
+		}
 		httpPort = listenPort + 1
+	} else if listenPort == 0 {
+		listenPort = 43180
 	}
 	return &Proxy{
-		dir:        dir,
-		dataDir:    filepath.Join(dir, "data"),
+		dir:        opts.Dir,
+		dataDir:    filepath.Join(opts.Dir, "data"),
 		listenPort: listenPort,
 		httpPort:   httpPort,
-		baseDomain: baseDomain,
+		baseDomain: opts.BaseDomain,
 		tlsMode:    tlsMode,
+		acmeEmail:  strings.TrimSpace(opts.ACMEEmail),
 		routes:     make(map[string]route),
 	}
 }
@@ -60,6 +95,18 @@ func normalizeTLSMode(mode string) string {
 	default:
 		return TLSModeInternal
 	}
+}
+
+// ValidateACMEBaseDomain rejects empty/localhost domains for public LE.
+func ValidateACMEBaseDomain(domain string) error {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if d == "" {
+		return fmt.Errorf("BAKS_BASE_DOMAIN required for TLS mode=acme")
+	}
+	if d == "localhost" || strings.HasSuffix(d, ".localhost") || d == "127.0.0.1" || d == "::1" {
+		return fmt.Errorf("BAKS_BASE_DOMAIN %q is not valid for TLS mode=acme (need a public DNS name)", domain)
+	}
+	return nil
 }
 
 func (p *Proxy) TLSMode() string { return p.tlsMode }
@@ -236,8 +283,11 @@ func (p *Proxy) writeCaddyfileLocked() error {
 		return err
 	}
 	var b strings.Builder
-	b.WriteString("# Managed by Cloud with Baks agent — do not edit by hand\n")
+	b.WriteString("# Managed by Cloud with Baks agent - do not edit by hand\n")
 	b.WriteString("{\n")
+	if p.tlsMode == TLSModeACME && p.acmeEmail != "" {
+		b.WriteString(fmt.Sprintf("\temail %s\n", p.acmeEmail))
+	}
 	switch p.tlsMode {
 	case TLSModeOff:
 		b.WriteString("\tauto_https off\n")
@@ -249,7 +299,7 @@ func (p *Proxy) writeCaddyfileLocked() error {
 			b.WriteString(fmt.Sprintf("\thttp_port %d\n", p.httpPort))
 		}
 	default: // internal
-		// Host-based sites + https_port (no port in site address) — reliable on custom ports.
+		// Host-based sites + https_port (no port in site address) - reliable on custom ports.
 		b.WriteString("\tauto_https disable_redirects\n")
 		b.WriteString(fmt.Sprintf("\thttps_port %d\n", p.listenPort))
 		if p.httpPort > 0 {
@@ -265,7 +315,7 @@ func (p *Proxy) writeCaddyfileLocked() error {
 	// Default catch-all / edge landing
 	if p.tlsMode == TLSModeOff {
 		b.WriteString(fmt.Sprintf(":%d {\n", p.listenPort))
-		b.WriteString("\trespond \"Cloud with Baks edge — deploy an app with baks deploy\" 200\n")
+		b.WriteString("\trespond \"Cloud with Baks edge - deploy an app with baks deploy\" 200\n")
 		b.WriteString("}\n\n")
 	} else {
 		// Use base domain host so SNI + internal certs work (avoid bare :port TLS pitfalls).
@@ -273,12 +323,12 @@ func (p *Proxy) writeCaddyfileLocked() error {
 		if p.tlsMode == TLSModeInternal {
 			b.WriteString("\ttls internal\n")
 		}
-		b.WriteString("\trespond \"Cloud with Baks edge — deploy an app with baks deploy\" 200\n")
+		b.WriteString("\trespond \"Cloud with Baks edge - deploy an app with baks deploy\" 200\n")
 		b.WriteString("}\n\n")
 		// Explicit HTTP landing so juniors can open without a cert scare.
 		if p.httpPort > 0 {
-			b.WriteString(fmt.Sprintf("http://%s:%d {\n", p.baseDomain, p.httpPort))
-			b.WriteString("\trespond \"Cloud with Baks edge — deploy an app with baks deploy\" 200\n")
+			b.WriteString(fmt.Sprintf("%s {\n", p.httpSiteAddr(p.baseDomain)))
+			b.WriteString("\trespond \"Cloud with Baks edge - deploy an app with baks deploy\" 200\n")
 			b.WriteString("}\n\n")
 		}
 	}
@@ -300,6 +350,13 @@ func (p *Proxy) writeCaddyfileLocked() error {
 	return os.WriteFile(filepath.Join(p.dir, "Caddyfile"), []byte(b.String()), 0o644)
 }
 
+func (p *Proxy) httpSiteAddr(host string) string {
+	if p.httpPort == 80 {
+		return fmt.Sprintf("http://%s", host)
+	}
+	return fmt.Sprintf("http://%s:%d", host, p.httpPort)
+}
+
 func (p *Proxy) siteBlock(host string, hostPorts []int) string {
 	var b strings.Builder
 	upstreams := make([]string, 0, len(hostPorts))
@@ -318,12 +375,12 @@ func (p *Proxy) siteBlock(host string, hostPorts []int) string {
 		b.WriteString(proxyLine)
 		b.WriteString("}\n\n")
 	case TLSModeACME:
-		// Hostname only — Caddy binds https_port; obtains Let's Encrypt when DNS allows.
+		// Hostname only - Caddy binds https_port; obtains Let's Encrypt when DNS allows.
 		b.WriteString(fmt.Sprintf("%s {\n", host))
 		b.WriteString(proxyLine)
 		b.WriteString("}\n\n")
 		if p.httpPort > 0 {
-			b.WriteString(fmt.Sprintf("http://%s:%d {\n", host, p.httpPort))
+			b.WriteString(fmt.Sprintf("%s {\n", p.httpSiteAddr(host)))
 			b.WriteString(proxyLine)
 			b.WriteString("}\n\n")
 		}
@@ -334,7 +391,7 @@ func (p *Proxy) siteBlock(host string, hostPorts []int) string {
 		b.WriteString("}\n\n")
 		// Parallel HTTP site for demo browsing without trusting the local CA.
 		if p.httpPort > 0 {
-			b.WriteString(fmt.Sprintf("http://%s:%d {\n", host, p.httpPort))
+			b.WriteString(fmt.Sprintf("%s {\n", p.httpSiteAddr(host)))
 			b.WriteString(proxyLine)
 			b.WriteString("}\n\n")
 		}

@@ -30,16 +30,22 @@ export type NavGroup = {
   defaultOpen?: boolean;
 };
 
+/** Ordered by how often ops opens it. */
 export const navGroups: NavGroup[] = [
   {
-    title: "Primary",
+    title: "Overview",
     items: [
       {
-        title: "Overview",
+        title: "Dashboard",
         href: "/",
         icon: LayoutDashboard,
         description: "Platform status and apps summary",
       },
+    ],
+  },
+  {
+    title: "Monitoring",
+    items: [
       {
         title: "Apps",
         href: "/apps",
@@ -58,6 +64,11 @@ export const navGroups: NavGroup[] = [
         icon: Activity,
         description: "CPU, memory, and restarts",
       },
+    ],
+  },
+  {
+    title: "Data",
+    items: [
       {
         title: "Addons",
         href: "/addons",
@@ -71,6 +82,17 @@ export const navGroups: NavGroup[] = [
         description: "Encrypted app secrets",
       },
       {
+        title: "Models",
+        href: "/models",
+        icon: Sparkles,
+        description: "Open-source model hosting",
+      },
+    ],
+  },
+  {
+    title: "Access",
+    items: [
+      {
         title: "Teams",
         href: "/teams",
         icon: Users,
@@ -79,7 +101,7 @@ export const navGroups: NavGroup[] = [
     ],
   },
   {
-    title: "Advanced",
+    title: "Platform",
     collapsible: true,
     defaultOpen: false,
     items: [
@@ -108,12 +130,6 @@ export const navGroups: NavGroup[] = [
         description: "Rolling deploy progress",
       },
       {
-        title: "Models",
-        href: "/models",
-        icon: Sparkles,
-        description: "Open-source model hosting",
-      },
-      {
         title: "Policy",
         href: "/policy",
         icon: Shield,
@@ -140,10 +156,10 @@ export function findNavItem(pathname: string): NavItem | undefined {
 export function breadcrumbsFor(pathname: string): { title: string; href?: string }[] {
   const item = findNavItem(pathname);
   if (!item) {
-    return [{ title: "Overview", href: "/" }];
+    return [{ title: "Dashboard", href: "/" }];
   }
   const group = navGroups.find((g) => g.items.some((i) => i.href === item.href));
-  if (!group || group.title === "Primary") {
+  if (!group || group.title === "Overview") {
     return [{ title: item.title }];
   }
   return [{ title: group.title }, { title: item.title }];

@@ -2,7 +2,7 @@
 
 Next.js + TypeScript + Tailwind + shadcn/ui ops console for Cloud with Baks.
 
-Avni shell contract: inset cream canvas, white content card, Geist, light/dark, sidebar, and ⌘K.
+Design contract: Avni inset shell (cream canvas `#f5f1ec`, white content plane, hairline borders, no drop shadows, light only). Product teal for links and focus; warm sand for active nav; Avni indigo reserved for Models / AI. Geist sans. Radii 4 / 8 / 12 / 16.
 
 ```bash
 npm install
@@ -15,7 +15,7 @@ Runs on [http://127.0.0.1:43121](http://127.0.0.1:43121) and expects the control
 
 | Path | Section |
 |---|---|
-| `/` | Overview |
+| `/` | Dashboard |
 | `/apps` | Apps + deploy status |
 | `/logs` | Logs and rollback |
 | `/metrics` | Basic metrics |
@@ -28,3 +28,11 @@ Runs on [http://127.0.0.1:43121](http://127.0.0.1:43121) and expects the control
 | `/secrets` | Encrypted secrets |
 | `/models` | Model hosting |
 | `/teams` | Teams and members |
+
+## Accessibility
+
+- Skip link to `#main-content` in the app shell (visible on focus)
+- Breadcrumbs mark the current page with `aria-current="page"`
+- Form fields use visible labels or `aria-label` / `htmlFor`
+- Status and errors use `aria-live` (`polite` for action feedback, `assertive` / `role="alert"` for hard failures)
+- Command palette and deploy wizard expose labelled dialog titles for screen readers

@@ -139,7 +139,73 @@ func collectDoctorChecks() []doctorCheck {
 	out = append(out, checkPorts()...)
 	out = append(out, checkPostgres()...)
 	out = append(out, checkAgentToken()...)
+	out = append(out, checkACME()...)
 	out = append(out, checkAPIAndAgent()...)
+	return out
+}
+
+func checkACME() []doctorCheck {
+	mode := strings.ToLower(strings.TrimSpace(envOr("BAKS_TLS_MODE", "internal")))
+	if mode != "acme" && mode != "letsencrypt" && mode != "le" {
+		return nil
+	}
+	var out []doctorCheck
+	domain := strings.TrimSpace(envOr("BAKS_BASE_DOMAIN", ""))
+	switch {
+	case domain == "":
+		out = append(out, doctorCheck{
+			Name: "acme domain", Level: levelFail,
+			Detail: "BAKS_BASE_DOMAIN unset",
+			Hint:   "Set a public DNS name: baks init --tls acme --domain example.com",
+		})
+	case domain == "localhost" || strings.HasSuffix(domain, ".localhost"):
+		out = append(out, doctorCheck{
+			Name: "acme domain", Level: levelFail,
+			Detail: domain + " is not a public DNS name",
+			Hint:   "Use --domain with a real hostname pointing at this VPS",
+		})
+	default:
+		out = append(out, doctorCheck{
+			Name: "acme domain", Level: levelPass,
+			Detail: domain + " (ensure A/AAAA for *." + domain + " or each app slug)",
+		})
+	}
+	email := strings.TrimSpace(os.Getenv("BAKS_ACME_EMAIL"))
+	if email == "" {
+		dataDir := envOr("BAKS_DATA_DIR", defaultAPIDataDir())
+		email = readEnvFileValue(filepath.Join(dataDir, "baks.env"), "BAKS_ACME_EMAIL")
+	}
+	if email == "" {
+		out = append(out, doctorCheck{
+			Name: "acme email", Level: levelWarn,
+			Detail: "BAKS_ACME_EMAIL unset",
+			Hint:   "Set BAKS_ACME_EMAIL for Let's Encrypt account recovery",
+		})
+	} else {
+		out = append(out, doctorCheck{Name: "acme email", Level: levelPass, Detail: email})
+	}
+	for _, item := range []struct {
+		name string
+		port string
+	}{
+		{"acme https port", envOr("BAKS_PROXY_PORT", "443")},
+		{"acme http port", envOr("BAKS_HTTP_PORT", "80")},
+	} {
+		detail := ":" + item.port
+		if c, err := net.Listen("tcp", "127.0.0.1:"+item.port); err == nil {
+			_ = c.Close()
+			out = append(out, doctorCheck{
+				Name: item.name, Level: levelWarn,
+				Detail: detail + " appears free (Caddy may not be bound yet)",
+				Hint:   "Start the agent after DNS points here; open firewall for inbound " + item.port,
+			})
+		} else {
+			out = append(out, doctorCheck{
+				Name: item.name, Level: levelPass,
+				Detail: detail + " in use (likely Caddy or another listener)",
+			})
+		}
+	}
 	return out
 }
 
@@ -545,7 +611,7 @@ func checkAPIAndAgent() []doctorCheck {
 	if mode == "acme" {
 		lvl = levelWarn
 		detail += " (needs public DNS + inbound 80/443)"
-		tlsHint = "For day-one demos prefer BAKS_TLS_MODE=internal, or point public DNS at this host"
+		tlsHint = "Point DNS at this host, set BAKS_ACME_EMAIL, open firewall 80/443. Laptop demos: BAKS_TLS_MODE=internal"
 	}
 	out = append(out, doctorCheck{Name: "tls mode", Level: lvl, Detail: detail, Hint: tlsHint})
 

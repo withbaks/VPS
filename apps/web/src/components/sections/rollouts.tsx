@@ -1,6 +1,8 @@
 "use client";
 
+import { HistoryIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/layout/page-header";
 import { useDashboard } from "@/components/dashboard/provider";
 import {
@@ -8,39 +10,43 @@ import {
   resolveStatusTone,
 } from "@/components/dashboard/status-pill";
 import { PercentMeter } from "@/components/dashboard/percent-meter";
+import { shortenDeployMessage } from "@/lib/deploy-message";
+import { cn } from "cn";
 
 export function RolloutsSection() {
   const { deploys, state, hint, status } = useDashboard();
+  const strategy =
+    status?.rollouts?.defaultWhenN ?? "rolling";
 
   return (
-    <div className="animate-rise">
+    <div className="animate-rise space-y-4">
       <PageHeader
         title="Rollouts"
-        description="Live deploy and rollback activity from the Postgres-backed control plane. Redeploys with N>1 use rolling by default."
+        description="Live deploy and rollback activity across apps."
         badge={
-          <Badge variant="outline" className="rounded-md font-mono text-[11px]">
-            {status?.rollouts
-              ? `${status.rollouts.defaultWhenN ?? "rolling"} when N>1`
-              : "rolling"}
+          <Badge variant="outline" className="rounded-sm font-mono text-[11px]">
+            {strategy} when N&gt;1
           </Badge>
         }
       />
 
-      {state === "loading" && (
+      {state === "loading" ? (
         <p className="text-sm text-muted-foreground">Loading…</p>
-      )}
+      ) : null}
 
-      {state === "ready" && deploys.length === 0 && (
-        <div className="rounded-lg border border-border bg-secondary px-4 py-5">
-          <p className="text-sm font-medium text-foreground">Idle</p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {hint || "No deploys queued. Run baks deploy when you are ready."}
-          </p>
-        </div>
-      )}
+      {state === "ready" && deploys.length === 0 ? (
+        <EmptyState
+          icon={HistoryIcon}
+          title="No rollouts yet"
+          description={
+            hint || "Deploy an app to see rolling updates and rollbacks here."
+          }
+          hint="baks deploy --name hello --dir examples/hello"
+        />
+      ) : null}
 
-      {state === "ready" && deploys.length > 0 && (
-        <ul className="space-y-3">
+      {state === "ready" && deploys.length > 0 ? (
+        <ul className="divide-y divide-hairline glass-panel overflow-hidden rounded-xl">
           {deploys.slice(0, 12).map((deploy) => {
             const pct =
               deploy.replicasTotal && deploy.replicasTotal > 0
@@ -57,38 +63,60 @@ export function RolloutsSection() {
               tone === "critical" || tone === "good" || tone === "warn"
                 ? tone
                 : "primary";
+            const short = shortenDeployMessage(deploy.message);
+            const failed =
+              tone === "critical" || /fail/i.test(deploy.status || "");
+
             return (
-              <li key={deploy.id} className="rounded-lg border border-border p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {deploy.kind === "rollback" ? "rollback · " : ""}
-                    {deploy.appName || deploy.id}
-                    {deploy.strategy ? ` · ${deploy.strategy}` : ""}
-                  </span>
+              <li key={deploy.id} className="px-3 py-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate font-mono text-sm text-foreground">
+                      {deploy.kind === "rollback" ? "rollback · " : ""}
+                      {deploy.appName || deploy.id}
+                      {deploy.strategy ? (
+                        <span className="text-muted-foreground">
+                          {" "}
+                          · {deploy.strategy}
+                        </span>
+                      ) : null}
+                    </p>
+                    {short ? (
+                      <p
+                        className={cn(
+                          "mt-1 text-xs leading-snug",
+                          failed
+                            ? "text-status-critical-fg"
+                            : "text-muted-foreground",
+                        )}
+                      >
+                        {short}
+                      </p>
+                    ) : null}
+                  </div>
                   <StatusPill status={deploy.status} />
                 </div>
+
                 {pct !== null ? (
-                  <div className="mt-3">
+                  <div className="mt-2.5">
                     <PercentMeter
                       value={pct}
-                      label="Rollout"
+                      label="Progress"
                       detail={`${deploy.replicasUpdated ?? 0}/${deploy.replicasTotal}${
-                        deploy.step ? ` - ${deploy.step}` : ""
+                        deploy.step ? ` · ${deploy.step}` : ""
                       }`}
                       tone={meterTone}
                       size="sm"
                     />
                   </div>
                 ) : null}
-                <p className="mt-2 text-sm text-muted-foreground">
-                  {deploy.message}
-                </p>
+
                 {deploy.url ? (
                   <a
                     href={deploy.url}
                     target="_blank"
                     rel="noreferrer"
-                    className="mt-2 inline-block font-mono text-xs underline-offset-2 hover:underline"
+                    className="mt-2 inline-block truncate font-mono text-[11px] text-muted-foreground underline-offset-2 hover:underline"
                   >
                     {deploy.url}
                   </a>
@@ -97,7 +125,7 @@ export function RolloutsSection() {
             );
           })}
         </ul>
-      )}
+      ) : null}
     </div>
   );
 }

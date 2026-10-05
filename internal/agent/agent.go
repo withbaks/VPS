@@ -28,6 +28,7 @@ type Config struct {
 	HTTPPort     int // optional plaintext port when TLS enabled
 	BaseDomain   string
 	TLSMode      string // internal | off | acme
+	ACMEEmail    string
 	ListenAddr   string // local HTTP for logs, e.g. :43123
 	PollInterval time.Duration
 }
@@ -92,15 +93,27 @@ func Run(cfg Config) error {
 	if cfg.Registry == "" {
 		cfg.Registry = "127.0.0.1:43125"
 	}
-	if cfg.ProxyPort == 0 {
-		cfg.ProxyPort = 43180
-	}
-	if cfg.BaseDomain == "" {
-		cfg.BaseDomain = "localhost"
-	}
 	cfg.TLSMode = normalizeTLSMode(cfg.TLSMode)
-	if cfg.HTTPPort == 0 && cfg.TLSMode != TLSModeOff {
-		cfg.HTTPPort = cfg.ProxyPort + 1
+	if cfg.TLSMode == TLSModeACME {
+		if err := ValidateACMEBaseDomain(cfg.BaseDomain); err != nil {
+			return err
+		}
+		if cfg.ProxyPort == 0 {
+			cfg.ProxyPort = 443
+		}
+		if cfg.HTTPPort == 0 {
+			cfg.HTTPPort = 80
+		}
+	} else {
+		if cfg.BaseDomain == "" {
+			cfg.BaseDomain = "localhost"
+		}
+		if cfg.ProxyPort == 0 {
+			cfg.ProxyPort = 43180
+		}
+		if cfg.HTTPPort == 0 && cfg.TLSMode != TLSModeOff {
+			cfg.HTTPPort = cfg.ProxyPort + 1
+		}
 	}
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = ":43123"
@@ -116,13 +129,14 @@ func Run(cfg Config) error {
 	d := &Daemon{
 		cfg:    cfg,
 		client: &http.Client{Timeout: 60 * time.Second},
-		proxy: NewProxy(
-			filepath.Join(cfg.WorkDir, "caddy"),
-			cfg.ProxyPort,
-			cfg.HTTPPort,
-			cfg.BaseDomain,
-			cfg.TLSMode,
-		),
+		proxy: NewProxyOpts(ProxyOpts{
+			Dir:        filepath.Join(cfg.WorkDir, "caddy"),
+			ListenPort: cfg.ProxyPort,
+			HTTPPort:   cfg.HTTPPort,
+			BaseDomain: cfg.BaseDomain,
+			TLSMode:    cfg.TLSMode,
+			ACMEEmail:  cfg.ACMEEmail,
+		}),
 		hostPort: make(map[string]int),
 		nextPort: 43200,
 	}
@@ -135,9 +149,14 @@ func Run(cfg Config) error {
 	case TLSModeOff:
 		log.Printf("edge: http://*.%s:%d (TLS off)", cfg.BaseDomain, cfg.ProxyPort)
 	case TLSModeACME:
-		log.Printf("edge: https://*.%s:%d (TLS mode=acme — needs public DNS)", cfg.BaseDomain, cfg.ProxyPort)
+		log.Printf("edge: https://*.%s (TLS mode=acme, https=%d http=%d)", cfg.BaseDomain, cfg.ProxyPort, cfg.HTTPPort)
+		if cfg.ACMEEmail != "" {
+			log.Printf("acme email: %s", cfg.ACMEEmail)
+		} else {
+			log.Printf("warning: BAKS_ACME_EMAIL unset - set it for Let's Encrypt account recovery")
+		}
 	default:
-		log.Printf("edge: https://*.%s:%d (TLS mode=internal — Caddy local CA)", cfg.BaseDomain, cfg.ProxyPort)
+		log.Printf("edge: https://*.%s:%d (TLS mode=internal - Caddy local CA)", cfg.BaseDomain, cfg.ProxyPort)
 		log.Printf("trust CA: curl --cacert %s …  (or curl -k for demos)", d.proxy.CARootPath())
 	}
 	log.Printf("agent HTTP (logs): %s", cfg.ListenAddr)
