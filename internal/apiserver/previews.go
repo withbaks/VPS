@@ -250,7 +250,7 @@ func (s *Server) queuePreviewDeploy(
 				gitBranch = "main"
 			}
 			secret := randomHex(16)
-			parent, err = s.Store.LinkAppRepo(parent.ID, gitRepo, gitBranch, secret)
+			parent, err = s.Store.LinkAppRepo(parent.ID, gitRepo, gitBranch, secret, "")
 			if err != nil {
 				return nil, nil, err
 			}

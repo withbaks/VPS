@@ -14,6 +14,8 @@ export type AuthUser = {
   email: string;
   name: string;
   githubLogin?: string;
+  mustChangePassword?: boolean;
+  hasPassword?: boolean;
 };
 
 export type TeamRecord = {
@@ -21,6 +23,7 @@ export type TeamRecord = {
   name: string;
   slug: string;
   role?: string;
+  rolePermissions?: Record<string, string[]>;
   createdAt?: string;
 };
 
@@ -31,6 +34,33 @@ export type TeamMember = {
   email?: string;
   name?: string;
   createdAt?: string;
+};
+
+export type PermissionDef = {
+  id: string;
+  label: string;
+  description: string;
+  group: string;
+};
+
+export type RoleDef = {
+  id: string;
+  label: string;
+  description: string;
+  builtIn?: boolean;
+  immutable?: boolean;
+};
+
+export type TeamRolesPayload = {
+  roles: RoleDef[];
+  permissions: PermissionDef[];
+  rolePermissions: Record<string, string[]>;
+  myRole: string;
+  canManageRoles: boolean;
+  canChangeRoles: boolean;
+  canInvite: boolean;
+  canRemove: boolean;
+  canManageSettings?: boolean;
 };
 
 export function getStoredToken(): string {
@@ -365,22 +395,41 @@ async function getJSON<T>(path: string): Promise<T> {
     cache: "no-store",
     headers: authHeaders(),
   });
+  const body = await res.text();
   if (!res.ok) {
-    throw new Error(`API ${path} failed: ${res.status} ${res.statusText}`);
+    let message = body || `API ${path} failed: ${res.status}`;
+    try {
+      const parsed = JSON.parse(body) as { error?: string; message?: string };
+      if (parsed.error) message = parsed.error;
+      else if (parsed.message) message = parsed.message;
+    } catch {
+      /* plain */
+    }
+    throw new Error(message);
   }
-  return res.json() as Promise<T>;
+  if (!body) return {} as T;
+  return JSON.parse(body) as T;
 }
 
-export async function devLogin(email: string, name?: string) {
-  const res = await fetch(`${API_BASE}/v1/auth/dev-login`, {
+type AuthSessionResponse = {
+  user: AuthUser;
+  token: string;
+  team: TeamRecord;
+  teams: TeamRecord[];
+  mustChangePassword?: boolean;
+  note?: string;
+};
+
+async function authJSON(path: string, payload: unknown): Promise<AuthSessionResponse> {
+  const res = await fetch(`${API_BASE}${path}`, {
     method: "POST",
     cache: "no-store",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ email, name }),
+    body: JSON.stringify(payload),
   });
   const body = await res.text();
   if (!res.ok) {
-    let message = body || `login failed: ${res.status}`;
+    let message = body || `request failed: ${res.status}`;
     try {
       const parsed = JSON.parse(body) as { error?: string };
       if (parsed.error) message = parsed.error;
@@ -389,15 +438,41 @@ export async function devLogin(email: string, name?: string) {
     }
     throw new Error(message);
   }
-  const data = JSON.parse(body) as {
-    user: AuthUser;
-    token: string;
-    team: TeamRecord;
-    teams: TeamRecord[];
-    note?: string;
-  };
+  const data = JSON.parse(body) as AuthSessionResponse;
   setAuthSession(data.token, data.user.email, data.team?.slug);
   return data;
+}
+
+export async function passwordLogin(email: string, password: string) {
+  return authJSON("/v1/auth/login", { email, password });
+}
+
+export async function registerAccount(
+  email: string,
+  name: string,
+  password: string,
+) {
+  return authJSON("/v1/auth/register", { email, name, password });
+}
+
+export async function changePassword(payload: {
+  currentPassword?: string;
+  newPassword: string;
+  name?: string;
+}) {
+  return postJSON<{
+    user: AuthUser;
+    mustChangePassword?: boolean;
+    note?: string;
+  }>("/v1/auth/change-password", payload);
+}
+
+export async function updateProfile(name: string) {
+  return patchJSON<{ user: AuthUser }>("/v1/auth/me", { name });
+}
+
+export async function devLogin(email: string, name?: string) {
+  return authJSON("/v1/auth/dev-login", { email, name });
 }
 
 export async function fetchMe() {
@@ -407,6 +482,7 @@ export async function fetchMe() {
     role?: string;
     teams: TeamRecord[];
     explicit?: boolean;
+    mustChangePassword?: boolean;
   }>("/v1/auth/me");
 }
 
@@ -420,6 +496,13 @@ export async function createTeam(name: string) {
   return postJSON<{ team: TeamRecord }>("/v1/teams", { name });
 }
 
+export async function renameTeam(teamIdOrSlug: string, name: string) {
+  return patchJSON<{ team: TeamRecord; note?: string }>(
+    `/v1/teams/${encodeURIComponent(teamIdOrSlug)}`,
+    { name },
+  );
+}
+
 export async function fetchTeamMembers(teamIdOrSlug: string) {
   return getJSON<{ members: TeamMember[] }>(
     `/v1/teams/${encodeURIComponent(teamIdOrSlug)}/members`,
@@ -431,10 +514,56 @@ export async function inviteTeamMember(
   email: string,
   role = "member",
 ) {
-  return postJSON<{ member: TeamMember; note?: string }>(
-    `/v1/teams/${encodeURIComponent(teamIdOrSlug)}/members`,
-    { email, role },
+  return postJSON<{
+    member: TeamMember;
+    note?: string;
+    emailSent?: boolean;
+    mailMode?: string;
+    createdPassword?: boolean;
+    tempPassword?: string;
+  }>(`/v1/teams/${encodeURIComponent(teamIdOrSlug)}/members`, {
+    email,
+    role,
+  });
+}
+
+export async function updateTeamMemberRole(
+  teamIdOrSlug: string,
+  userId: string,
+  role: string,
+) {
+  return patchJSON<{ member: TeamMember }>(
+    `/v1/teams/${encodeURIComponent(teamIdOrSlug)}/members/${encodeURIComponent(userId)}`,
+    { role },
   );
+}
+
+export async function removeTeamMember(
+  teamIdOrSlug: string,
+  userId: string,
+) {
+  return deleteJSON<{ removed: boolean }>(
+    `/v1/teams/${encodeURIComponent(teamIdOrSlug)}/members/${encodeURIComponent(userId)}`,
+  );
+}
+
+export async function fetchTeamRoles(teamIdOrSlug: string) {
+  return getJSON<TeamRolesPayload>(
+    `/v1/teams/${encodeURIComponent(teamIdOrSlug)}/roles`,
+  );
+}
+
+export async function updateTeamRoles(
+  teamIdOrSlug: string,
+  rolePermissions: Record<string, string[]>,
+) {
+  return putJSON<{
+    team: TeamRecord;
+    rolePermissions: Record<string, string[]>;
+    note?: string;
+  }>(`/v1/teams/${encodeURIComponent(teamIdOrSlug)}/roles`, {
+    rolePermissions,
+  });
 }
 
 export function getApiBase() {
@@ -577,12 +706,41 @@ export async function attachDomain(appIdOrSlug: string, hostname: string) {
   };
 }
 
-async function postJSON<T>(path: string, payload: unknown): Promise<T> {
+export async function removeDomain(appIdOrSlug: string, hostname: string) {
+  const res = await fetch(
+    `${API_BASE}/v1/apps/${encodeURIComponent(appIdOrSlug)}/domains/${encodeURIComponent(hostname)}`,
+    {
+      method: "DELETE",
+      cache: "no-store",
+      headers: authHeaders(),
+    },
+  );
+  const body = await res.text();
+  if (!res.ok) {
+    let message = body || `remove domain failed: ${res.status}`;
+    try {
+      const parsed = JSON.parse(body) as { error?: string };
+      if (parsed.error) message = parsed.error;
+    } catch {
+      /* plain text */
+    }
+    throw new Error(message);
+  }
+  return JSON.parse(body) as { app: AppRecord };
+}
+
+async function methodJSON<T>(
+  method: string,
+  path: string,
+  payload?: unknown,
+): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
-    method: "POST",
+    method,
     cache: "no-store",
-    headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(payload),
+    headers: authHeaders(
+      payload !== undefined ? { "Content-Type": "application/json" } : undefined,
+    ),
+    body: payload !== undefined ? JSON.stringify(payload) : undefined,
   });
   const body = await res.text();
   if (!res.ok) {
@@ -595,7 +753,24 @@ async function postJSON<T>(path: string, payload: unknown): Promise<T> {
     }
     throw new Error(message);
   }
+  if (!body) return {} as T;
   return JSON.parse(body) as T;
+}
+
+async function postJSON<T>(path: string, payload: unknown): Promise<T> {
+  return methodJSON<T>("POST", path, payload);
+}
+
+async function putJSON<T>(path: string, payload: unknown): Promise<T> {
+  return methodJSON<T>("PUT", path, payload);
+}
+
+async function patchJSON<T>(path: string, payload: unknown): Promise<T> {
+  return methodJSON<T>("PATCH", path, payload);
+}
+
+async function deleteJSON<T>(path: string): Promise<T> {
+  return methodJSON<T>("DELETE", path);
 }
 
 export async function fetchGitHubStatus() {
@@ -677,12 +852,63 @@ export async function deployExample(opts?: {
   });
 }
 
+export async function deployUpload(opts: {
+  appName: string;
+  file: Blob;
+  filename?: string;
+  env?: Record<string, string>;
+  port?: number;
+  healthPath?: string;
+}) {
+  const form = new FormData();
+  form.append("appName", opts.appName);
+  form.append(
+    "source",
+    opts.file,
+    opts.filename || "source.tar.gz",
+  );
+  if (opts.env && Object.keys(opts.env).length > 0) {
+    form.append("env", JSON.stringify(opts.env));
+  }
+  if (opts.port) form.append("port", String(opts.port));
+  if (opts.healthPath) form.append("healthPath", opts.healthPath);
+
+  const res = await fetch(`${API_BASE}/v1/deploys`, {
+    method: "POST",
+    cache: "no-store",
+    headers: authHeaders(),
+    body: form,
+  });
+  const body = await res.text();
+  if (!res.ok) {
+    let message = body || `upload deploy failed: ${res.status}`;
+    try {
+      const parsed = JSON.parse(body) as { error?: string };
+      if (parsed.error) message = parsed.error;
+    } catch {
+      /* plain */
+    }
+    throw new Error(message);
+  }
+  return JSON.parse(body) as DeployRecord;
+}
+
 export async function fetchDeploy(id: string) {
   return getJSON<DeployRecord>(`/v1/deploys/${encodeURIComponent(id)}`);
 }
 
+/** @deprecated Prefer startGitHubOAuth() so the flow binds to the logged-in user. */
 export function githubOAuthStartURL() {
   return `${getApiBase()}/v1/github/oauth/start`;
+}
+
+/** Authenticated OAuth start: returns GitHub authorize URL bound to this user. */
+export async function startGitHubOAuth(): Promise<string> {
+  const res = await postJSON<{ authorizeUrl: string }>("/v1/github/oauth/start", {});
+  if (!res.authorizeUrl) {
+    throw new Error("OAuth start did not return authorizeUrl");
+  }
+  return res.authorizeUrl;
 }
 
 export async function fetchAddons() {
@@ -900,27 +1126,20 @@ export async function fetchPolicy() {
   }>("/v1/policy");
 }
 
+export async function destroyApp(idOrSlug: string) {
+  return deleteJSON<{
+    deploy: DeployRecord;
+    app: AppRecord;
+    message?: string;
+  }>(`/v1/apps/${encodeURIComponent(idOrSlug)}`);
+}
+
 export async function destroyPreview(idOrSlug: string) {
-  const res = await fetch(
-    `${API_BASE}/v1/previews/${encodeURIComponent(idOrSlug)}`,
-    { method: "DELETE", cache: "no-store", headers: authHeaders() },
-  );
-  const body = await res.text();
-  if (!res.ok) {
-    let message = body || `destroy failed: ${res.status}`;
-    try {
-      const parsed = JSON.parse(body) as { error?: string };
-      if (parsed.error) message = parsed.error;
-    } catch {
-      /* plain */
-    }
-    throw new Error(message);
-  }
-  return JSON.parse(body) as {
+  return deleteJSON<{
     deploy: DeployRecord;
     preview: AppRecord;
     message?: string;
-  };
+  }>(`/v1/previews/${encodeURIComponent(idOrSlug)}`);
 }
 
 export function formatBytes(n: number | undefined) {

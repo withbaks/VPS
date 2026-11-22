@@ -1,10 +1,11 @@
 "use client";
 
-import { PlusIcon, SparklesIcon } from "lucide-react";
+import { ChevronDownIcon, PlusIcon, SparklesIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
 import { EmptyState } from "@/components/ui/empty-state";
+import { useToast } from "@/components/ui/toast";
 import { useDashboard } from "@/components/dashboard/provider";
 import { PageHeader } from "@/components/layout/page-header";
 import { StatusPill } from "@/components/dashboard/status-pill";
@@ -14,208 +15,259 @@ const fieldClass =
 
 export function ModelsSection() {
   const {
+    apps,
     models,
     modelName,
     setModelName,
     modelBusy,
     selectedApp,
-    attachModelSlug,
-    setAttachModelSlug,
     appModels,
     onCreateModel,
     onStopModel,
     onAttachModel,
     onDetachModel,
   } = useDashboard();
+  const { toast } = useToast();
+
+  const appOptions = (
+    apps as { id: string; slug: string; name: string }[]
+  ).map((a) => ({
+    value: a.slug,
+    label: a.name,
+    description: a.slug,
+  }));
+
+  const attachedByModel = new Map(
+    appModels.map(
+      (att: {
+        modelId: string;
+        envKey: string;
+        model?: { slug?: string; id?: string };
+      }) => [att.model?.slug || att.modelId, att],
+    ),
+  );
+
+  async function create() {
+    const ok = await onCreateModel();
+    if (ok) toast("Model service created", { tone: "good" });
+    else toast("Create failed", { tone: "critical" });
+  }
 
   return (
     <div className="animate-rise space-y-4">
       <PageHeader
         title="Models"
-        description="OpenAI-compatible inference on this host. Attach to inject MODEL_URL."
+        description="OpenAI-compatible inference on this host. Connect a model to inject MODEL_URL into an app."
         appSelect
+        badge={
+          <Badge variant="outline" className="rounded-sm font-mono text-[11px]">
+            {models.length} total
+          </Badge>
+        }
       />
 
-      <div className="grid min-w-0 gap-4 md:grid-cols-[1.4fr_1fr]">
-        <section className="glass-panel overflow-hidden rounded-xl">
-          <div className="flex flex-wrap items-end gap-2 border-b border-hairline px-3 py-3">
-            <div className="min-w-[8rem] flex-1 space-y-1">
-              <label
-                htmlFor="model-name"
-                className="text-xs font-medium text-muted-foreground"
-              >
-                Name
-              </label>
-              <input
-                id="model-name"
-                type="text"
-                value={modelName}
-                onChange={(e) => setModelName(e.target.value)}
-                placeholder="demo"
-                className={fieldClass}
-              />
-            </div>
-            <Button
-              size="sm"
-              disabled={modelBusy || !modelName.trim()}
-              onClick={() => void onCreateModel()}
-            >
-              <PlusIcon aria-hidden="true" className="size-3.5" />
-              Model service
-            </Button>
-          </div>
-
-          {models.length === 0 ? (
-            <EmptyState
-              compact
-              icon={SparklesIcon}
-              title="No model services yet"
-              description="Create a demo stub, wait until running, then attach on the right."
-            />
-          ) : (
-            <ul className="divide-y divide-hairline">
-              {models.map(
-                (model: {
-                  id: string;
-                  slug: string;
-                  name: string;
-                  status: string;
-                  demo?: boolean;
-                  envKey?: string;
-                  hostPort?: number;
-                  endpointPublic?: string;
-                  endpointInternal?: string;
-                  message?: string;
-                }) => (
-                  <li
-                    key={model.id}
-                    className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-medium text-foreground">
-                          {model.name}
-                        </p>
-                        <StatusPill status={model.status} />
-                        {model.demo ? (
-                          <Badge variant="outline" className="rounded-sm">
-                            demo stub
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                        {model.slug}
-                        {model.envKey ? ` · ${model.envKey}` : ""}
-                        {model.hostPort ? ` · :${model.hostPort}` : ""}
-                      </p>
-                      <p className="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">
-                        {model.endpointPublic ||
-                          model.endpointInternal ||
-                          model.message ||
-                          "…"}
-                      </p>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="shrink-0 text-destructive"
-                      disabled={modelBusy}
-                      onClick={() => void onStopModel(model.slug)}
-                    >
-                      Stop
-                    </Button>
-                  </li>
-                ),
-              )}
-            </ul>
-          )}
-        </section>
-
-        <section className="glass-panel rounded-xl px-3 py-3">
-          <h2 className="text-sm font-semibold text-foreground">
-            Attach to {selectedApp ? selectedApp.name : "an app"}
-          </h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {selectedApp
-              ? "Running models can be wired in as MODEL_URL."
-              : "Choose an app in the header first."}
-          </p>
-
-          <div className="mt-3 space-y-1">
+      <section className="glass-panel overflow-hidden rounded-[1.35rem]">
+        <div className="flex flex-col gap-2 border-b border-hairline px-4 py-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="min-w-0 flex-1 space-y-1 sm:max-w-xs">
             <label
-              htmlFor="attach-model"
+              htmlFor="model-name"
               className="text-xs font-medium text-muted-foreground"
             >
-              Model
+              New model name
             </label>
-            <Combobox
-              options={models.map(
-                (m: { id: string; slug: string; status: string }) => ({
-                  value: m.slug,
-                  label: m.slug,
-                  description: m.status,
-                }),
-              )}
-              value={attachModelSlug || undefined}
-              onValueChange={setAttachModelSlug}
-              disabled={!selectedApp || models.length === 0}
-              placeholder="Select model"
-              searchPlaceholder="Search models…"
-              emptyText="No models found."
-              aria-label="Model to attach"
+            <input
+              id="model-name"
+              type="text"
+              value={modelName}
+              onChange={(e) => setModelName(e.target.value)}
+              placeholder="demo"
+              className={fieldClass}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void create();
+                }
+              }}
             />
           </div>
           <Button
-            className="mt-2 w-full"
             size="sm"
-            disabled={!selectedApp || !attachModelSlug || modelBusy}
-            onClick={() => void onAttachModel()}
+            disabled={modelBusy || !modelName.trim()}
+            onClick={() => void create()}
           >
-            Attach & restart
+            <PlusIcon aria-hidden="true" className="size-3.5" />
+            Create model
           </Button>
+        </div>
 
-          <div className="mt-3 border-t border-hairline pt-2.5">
-            {appModels.length > 0 ? (
-              <ul className="space-y-1.5">
-                {appModels.map(
-                  (att: {
-                    modelId: string;
-                    envKey: string;
-                    model?: { slug?: string; status?: string };
-                  }) => (
-                    <li
-                      key={att.modelId}
-                      className="flex items-center justify-between gap-2 rounded-md bg-card px-2.5 py-1.5"
-                    >
-                      <span className="truncate font-mono text-[11px] text-foreground">
-                        {att.model?.slug || att.modelId} → {att.envKey}
-                      </span>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 px-2 text-xs"
-                        disabled={modelBusy}
-                        onClick={() =>
-                          void onDetachModel(
-                            att.modelId,
-                            att.model?.slug || att.modelId,
-                          )
-                        }
-                      >
-                        Detach
-                      </Button>
-                    </li>
-                  ),
-                )}
-              </ul>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                Nothing attached yet.
-              </p>
+        {models.length === 0 ? (
+          <EmptyState
+            compact
+            icon={SparklesIcon}
+            title="No model services yet"
+            description="Create a demo stub, wait until running, then connect it to an app."
+          />
+        ) : (
+          <ul className="divide-y divide-hairline">
+            {models.map(
+              (model: {
+                id: string;
+                slug: string;
+                name: string;
+                status: string;
+                demo?: boolean;
+                envKey?: string;
+                hostPort?: number;
+                endpointPublic?: string;
+                endpointInternal?: string;
+                message?: string;
+              }) => {
+                const attachment =
+                  attachedByModel.get(model.slug) ||
+                  attachedByModel.get(model.id);
+                const attached = Boolean(attachment);
+
+                return (
+                  <li key={model.id} className="space-y-2.5 px-4 py-3.5">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-medium text-foreground">
+                            {model.name}
+                          </p>
+                          <StatusPill status={model.status} />
+                          {model.demo ? (
+                            <Badge variant="outline" className="rounded-sm">
+                              demo stub
+                            </Badge>
+                          ) : null}
+                          {attached ? (
+                            <Badge
+                              variant="outline"
+                              className="rounded-sm font-mono text-[10px]"
+                            >
+                              on {selectedApp?.slug || "app"}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                          {model.slug}
+                          {model.envKey ? ` · ${model.envKey}` : ""}
+                          {model.hostPort ? ` · :${model.hostPort}` : ""}
+                        </p>
+                        <p className="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">
+                          {model.endpointPublic ||
+                            model.endpointInternal ||
+                            model.message ||
+                            "…"}
+                        </p>
+                        {attached && attachment?.envKey ? (
+                          <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                            Injects {attachment.envKey}
+                          </p>
+                        ) : null}
+                      </div>
+
+                      <div className="flex shrink-0 flex-wrap gap-1.5">
+                        {attached && attachment ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={modelBusy || !selectedApp}
+                            onClick={() =>
+                              void onDetachModel(
+                                attachment.modelId,
+                                model.slug,
+                              ).then((ok) =>
+                                toast(
+                                  ok ? "Model detached" : "Detach failed",
+                                  ok ? { tone: "good" } : { tone: "critical" },
+                                ),
+                              )
+                            }
+                          >
+                            Disconnect
+                          </Button>
+                        ) : (
+                          <Combobox
+                            options={appOptions}
+                            clearOnSelect
+                            disabled={modelBusy || appOptions.length === 0}
+                            placeholder="Connect to app"
+                            searchPlaceholder="Search apps…"
+                            emptyText="No apps found."
+                            aria-label={`Connect ${model.name} to an app`}
+                            align="end"
+                            contentClassName="min-w-56"
+                            onValueChange={(appSlug) =>
+                              void onAttachModel(model.slug, appSlug).then(
+                                (ok) =>
+                                  toast(
+                                    ok
+                                      ? `Connected to ${appSlug}`
+                                      : "Connect failed",
+                                    ok
+                                      ? { tone: "good" }
+                                      : { tone: "critical" },
+                                  ),
+                              )
+                            }
+                            trigger={
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={
+                                  modelBusy || appOptions.length === 0
+                                }
+                                role="combobox"
+                              >
+                                Connect to app
+                                <ChevronDownIcon
+                                  aria-hidden="true"
+                                  className="size-3.5 opacity-60"
+                                />
+                              </Button>
+                            }
+                          />
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="text-destructive"
+                          disabled={modelBusy}
+                          onClick={() =>
+                            void onStopModel(model.slug).then((ok) =>
+                              toast(
+                                ok
+                                  ? `Stopping ${model.slug}`
+                                  : "Stop failed",
+                                ok ? undefined : { tone: "critical" },
+                              ),
+                            )
+                          }
+                        >
+                          Stop
+                        </Button>
+                      </div>
+                    </div>
+                  </li>
+                );
+              },
             )}
-          </div>
-        </section>
-      </div>
+          </ul>
+        )}
+      </section>
+
+      {!appOptions.length && models.length > 0 ? (
+        <p className="text-xs text-muted-foreground">
+          Deploy an app first, then connect models from each card.
+        </p>
+      ) : selectedApp && appModels.length === 0 && models.length > 0 ? (
+        <p className="text-xs text-muted-foreground">
+          Nothing attached to {selectedApp.name} yet. Use Connect to app on a
+          running model.
+        </p>
+      ) : null}
     </div>
   );
 }

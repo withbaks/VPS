@@ -14,15 +14,19 @@ import {
   clearAuthSession,
   connectGitHubDev,
   connectGitHubPAT,
+  changePassword,
   createAddon,
   createModel,
   createTeam,
+  renameTeam,
   deployExample,
   deployFromRepo,
   destroyAddon,
+  destroyApp,
   detachAddon,
   detachModel,
-  devLogin,
+  passwordLogin,
+  registerAccount,
   disconnectGitHub,
   fetchAddons,
   fetchAppAddons,
@@ -39,6 +43,7 @@ import {
   fetchPreviews,
   fetchStatus,
   fetchTeamMembers,
+  fetchTeamRoles,
   fetchTeams,
   formatBytes,
   getApiBase,
@@ -47,9 +52,11 @@ import {
   getStoredToken,
   preferredOpenURL,
   githubOAuthStartURL,
+  startGitHubOAuth,
   inviteTeamMember,
   linkAppRepo,
   destroyPreview,
+  removeTeamMember,
   revealAddonCredentials,
   revealAppSecret,
   rollbackApp,
@@ -58,6 +65,8 @@ import {
   setStoredTeam,
   stopModel,
   unsetAppSecret,
+  updateTeamMemberRole,
+  updateTeamRoles,
   type AddonCredentials,
   type AddonRecord,
   type AppRecord,
@@ -72,6 +81,7 @@ import {
   type SecretRecord,
   type TeamMember,
   type TeamRecord,
+  type TeamRolesPayload,
 } from "@/lib/api";
 import { deriveFirstRunState } from "@/components/dashboard/first-run";
 
@@ -141,15 +151,22 @@ function useDashboardState() {
   const [teams, setTeams] = useState<TeamRecord[]>([]);
   const [currentTeam, setCurrentTeam] = useState<string>("");
   const [members, setMembers] = useState<TeamMember[]>([]);
-  const [loginEmail, setLoginEmail] = useState(() => getStoredEmail() || "you@example.com");
-  const [loginName, setLoginName] = useState("You");
+  const [teamRoles, setTeamRoles] = useState<TeamRolesPayload | null>(null);
+  const [loginEmail, setLoginEmail] = useState(() => getStoredEmail() || "");
+  const [loginName, setLoginName] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
   const [newTeamName, setNewTeamName] = useState("");
   const [teamBusy, setTeamBusy] = useState(false);
   const [sessionReady, setSessionReady] = useState(false);
   const [needsLogin, setNeedsLogin] = useState(false);
+  const [mustChangePassword, setMustChangePassword] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardPrefill, setWizardPrefill] = useState<{
+    appSlug?: string;
+    source?: "github" | "upload" | "cli" | "sample";
+  } | null>(null);
   const [deploySuccess, setDeploySuccess] = useState<{
     url: string;
     httpUrl?: string;
@@ -184,16 +201,25 @@ function useDashboardState() {
           if (cancelled) return false;
           setAuthUser(me.user);
           setTeams(me.teams ?? []);
+          setMustChangePassword(
+            !!(me.mustChangePassword || me.user.mustChangePassword),
+          );
           const team = pickDefaultTeam(me.teams ?? [], me.team);
           setCurrentTeam(team);
           setLoginEmail(me.user.email);
           if (me.user.name) setLoginName(me.user.name);
           setNeedsLogin(false);
           if (team) {
-            const mem = await fetchTeamMembers(team).catch(() => ({
-              members: [] as TeamMember[],
-            }));
-            if (!cancelled) setMembers(mem.members ?? []);
+            const [mem, roles] = await Promise.all([
+              fetchTeamMembers(team).catch(() => ({
+                members: [] as TeamMember[],
+              })),
+              fetchTeamRoles(team).catch(() => null),
+            ]);
+            if (!cancelled) {
+              setMembers(mem.members ?? []);
+              setTeamRoles(roles);
+            }
           }
           return true;
         } catch {
@@ -596,6 +622,25 @@ function useDashboardState() {
     }
   }
 
+  async function onDestroyApp(slug: string): Promise<boolean> {
+    setDeployBusy(true);
+    setActionMsg("");
+    try {
+      const res = await destroyApp(slug);
+      setActionMsg(res.message || `Delete queued for ${slug}`);
+      const list = await refreshAppsAndDeploys();
+      if (selectedSlug === slug) {
+        setSelectedSlug(list[0]?.slug || "");
+      }
+      return true;
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : "Delete failed");
+      return false;
+    } finally {
+      setDeployBusy(false);
+    }
+  }
+
   async function onCreateAddon(type: "postgres" | "redis", name?: string) {
     setAddonBusy(true);
     setActionMsg("");
@@ -649,10 +694,13 @@ function useDashboardState() {
         `Created model ${res.model.slug} [${res.model.status}] - ${res.model.endpointPublic || "provisioning"}`,
       );
       setAttachModelSlug(res.model.slug);
+      setModelName("");
       const list = await fetchModels();
       setModels(list.models);
+      return true;
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : "Create model failed");
+      return false;
     } finally {
       setModelBusy(false);
     }
@@ -670,40 +718,57 @@ function useDashboardState() {
         const att = await fetchAppModels(selectedApp.slug);
         setAppModels(att.models);
       }
+      return true;
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : "Stop model failed");
+      return false;
     } finally {
       setModelBusy(false);
     }
   }
 
-  async function onAttachModel() {
-    if (!selectedApp || !attachModelSlug) return;
+  async function onAttachModel(modelSlug?: string, appSlug?: string) {
+    const targetModel = (modelSlug || attachModelSlug).trim();
+    const targetApp = (appSlug || selectedApp?.slug || "").trim();
+    if (!targetApp || !targetModel) return false;
     setModelBusy(true);
     setActionMsg("");
     try {
-      const res = await attachModel(selectedApp.slug, attachModelSlug);
-      setActionMsg(res.note || `Attached model ${attachModelSlug}`);
-      const att = await fetchAppModels(selectedApp.slug);
+      if (appSlug && appSlug !== selectedSlug) {
+        setSelectedSlug(appSlug);
+        setLogService("");
+      }
+      const res = await attachModel(targetApp, targetModel);
+      setActionMsg(res.note || `Attached model ${targetModel}`);
+      const att = await fetchAppModels(targetApp);
       setAppModels(att.models);
+      return true;
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : "Attach model failed");
+      return false;
     } finally {
       setModelBusy(false);
     }
   }
 
-  async function onDetachModel(modelId: string, slug: string) {
-    if (!selectedApp) return;
+  async function onDetachModel(
+    modelId: string,
+    slug: string,
+    appSlug?: string,
+  ) {
+    const targetApp = (appSlug || selectedApp?.slug || "").trim();
+    if (!targetApp) return false;
     setModelBusy(true);
     setActionMsg("");
     try {
-      await detachModel(selectedApp.slug, modelId);
+      await detachModel(targetApp, modelId);
       setActionMsg(`Detached model ${slug}`);
-      const att = await fetchAppModels(selectedApp.slug);
+      const att = await fetchAppModels(targetApp);
       setAppModels(att.models);
+      return true;
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : "Detach model failed");
+      return false;
     } finally {
       setModelBusy(false);
     }
@@ -763,7 +828,7 @@ function useDashboardState() {
   }
 
   async function onSetSecret() {
-    if (!selectedApp || !secretKey.trim() || !secretValue) return;
+    if (!selectedApp || !secretKey.trim() || !secretValue) return false;
     setSecretBusy(true);
     setActionMsg("");
     try {
@@ -782,30 +847,34 @@ function useDashboardState() {
       });
       const list = await fetchAppSecrets(selectedApp.slug);
       setSecrets(list.secrets);
+      return true;
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : "Set secret failed");
+      return false;
     } finally {
       setSecretBusy(false);
     }
   }
 
   async function onRevealSecret(key: string) {
-    if (!selectedApp) return;
+    if (!selectedApp) return false;
     setSecretBusy(true);
     setActionMsg("");
     try {
       const res = await revealAppSecret(selectedApp.slug, key);
       setRevealedSecrets((prev) => ({ ...prev, [key]: res.value }));
       setActionMsg(`Revealed ${key} (audited)`);
+      return true;
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : "Reveal secret failed");
+      return false;
     } finally {
       setSecretBusy(false);
     }
   }
 
   async function onUnsetSecret(key: string) {
-    if (!selectedApp) return;
+    if (!selectedApp) return false;
     setSecretBusy(true);
     setActionMsg("");
     try {
@@ -818,10 +887,132 @@ function useDashboardState() {
       });
       const list = await fetchAppSecrets(selectedApp.slug);
       setSecrets(list.secrets);
+      return true;
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : "Unset secret failed");
+      return false;
     } finally {
       setSecretBusy(false);
+    }
+  }
+
+  async function applyAuthSession(login: {
+    user: AuthUser;
+    team?: TeamRecord;
+    teams?: TeamRecord[];
+    mustChangePassword?: boolean;
+  }): Promise<boolean> {
+    setAuthUser(login.user);
+    setTeams(login.teams ?? []);
+    setLoginEmail(login.user.email);
+    if (login.user.name) setLoginName(login.user.name);
+    setMustChangePassword(
+      !!(login.mustChangePassword || login.user.mustChangePassword),
+    );
+    const personal =
+      (login.teams ?? []).find((t) => t.slug === "personal") || login.team;
+    const teamSlug = personal?.slug || login.team?.slug || "";
+    if (teamSlug) setStoredTeam(teamSlug);
+    setCurrentTeam(teamSlug);
+    setNeedsLogin(false);
+    setLoginPassword("");
+    setActionMsg(`Signed in as ${login.user.email}`);
+    const teamKey = teamSlug || "personal";
+    const [mem, roles] = await Promise.all([
+      fetchTeamMembers(teamKey).catch(() => ({ members: [] as TeamMember[] })),
+      fetchTeamRoles(teamKey).catch(() => null),
+    ]);
+    setMembers(mem.members ?? []);
+    setTeamRoles(roles);
+    setSelectedSlug("");
+    setDeploySuccess(null);
+    try {
+      const [appsRes, deploysRes, statusRes] = await Promise.all([
+        fetchApps(),
+        fetchDeploys(),
+        fetchStatus(),
+      ]);
+      setApps(appsRes.apps);
+      setDeploys(deploysRes.deploys);
+      setHint(deploysRes.hint ?? "");
+      setStatus(statusRes);
+      setSelectedSlug(appsRes.apps[0]?.slug || "");
+      setState("ready");
+    } catch {
+      /* apps may load after */
+    }
+    return true;
+  }
+
+  async function handlePasswordLogin(opts?: {
+    email?: string;
+    password?: string;
+  }): Promise<boolean> {
+    const email = (opts?.email ?? loginEmail).trim();
+    const password = opts?.password ?? loginPassword;
+    setTeamBusy(true);
+    setLoginError("");
+    try {
+      const login = await passwordLogin(email, password);
+      await applyAuthSession(login);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Sign in failed";
+      setLoginError(msg);
+      setActionMsg(msg);
+      return false;
+    } finally {
+      setTeamBusy(false);
+    }
+  }
+
+  async function handleRegister(opts?: {
+    email?: string;
+    name?: string;
+    password?: string;
+  }): Promise<boolean> {
+    const email = (opts?.email ?? loginEmail).trim();
+    const name =
+      (opts?.name ?? loginName).trim() || email.split("@")[0] || "You";
+    const password = opts?.password ?? loginPassword;
+    setTeamBusy(true);
+    setLoginError("");
+    try {
+      const login = await registerAccount(email, name, password);
+      await applyAuthSession(login);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Register failed";
+      setLoginError(msg);
+      setActionMsg(msg);
+      return false;
+    } finally {
+      setTeamBusy(false);
+    }
+  }
+
+  async function handleCompleteOnboarding(payload: {
+    name: string;
+    newPassword: string;
+  }): Promise<boolean> {
+    setTeamBusy(true);
+    setLoginError("");
+    try {
+      const res = await changePassword({
+        newPassword: payload.newPassword,
+        name: payload.name || undefined,
+      });
+      if (res.user) setAuthUser(res.user);
+      setMustChangePassword(false);
+      setActionMsg("Password updated");
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Update failed";
+      setLoginError(msg);
+      setActionMsg(msg);
+      return false;
+    } finally {
+      setTeamBusy(false);
     }
   }
 
@@ -837,34 +1028,9 @@ function useDashboardState() {
     setTeamBusy(true);
     setLoginError("");
     try {
+      const { devLogin } = await import("@/lib/api");
       const login = await devLogin(email, name);
-      setAuthUser(login.user);
-      setTeams(login.teams ?? []);
-      setLoginEmail(login.user.email);
-      if (login.user.name) setLoginName(login.user.name);
-      // Prefer personal/default team after UI login; clear stale team from prior user.
-      const personal =
-        (login.teams ?? []).find((t) => t.slug === "personal") || login.team;
-      const teamSlug = personal?.slug || login.team?.slug || "";
-      if (teamSlug) setStoredTeam(teamSlug);
-      setCurrentTeam(teamSlug);
-      setNeedsLogin(false);
-      setActionMsg(`Signed in as ${login.user.email} · team ${teamSlug}`);
-      const mem = await fetchTeamMembers(teamSlug || "personal");
-      setMembers(mem.members ?? []);
-      setSelectedSlug("");
-      setDeploySuccess(null);
-      const [appsRes, deploysRes, statusRes] = await Promise.all([
-        fetchApps(),
-        fetchDeploys(),
-        fetchStatus(),
-      ]);
-      setApps(appsRes.apps);
-      setDeploys(deploysRes.deploys);
-      setHint(deploysRes.hint ?? "");
-      setStatus(statusRes);
-      setSelectedSlug(appsRes.apps[0]?.slug || "");
-      setState("ready");
+      await applyAuthSession(login);
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Login failed";
@@ -929,7 +1095,7 @@ function useDashboardState() {
       setActionMsg(res.note || `Deploy queued: ${open}`);
       await refreshAppsAndDeploys();
     } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : "Deploy example failed");
+      setActionMsg(err instanceof Error ? err.message : "Test deployment failed");
     } finally {
       setDeployBusy(false);
     }
@@ -940,53 +1106,161 @@ function useDashboardState() {
     try {
       setStoredTeam(slug);
       setCurrentTeam(slug);
-      const [mem, appsRes, addonsRes, modelsRes] = await Promise.all([
+      const [mem, rolesRes, appsRes, addonsRes, modelsRes] = await Promise.all([
         fetchTeamMembers(slug),
+        fetchTeamRoles(slug)
+          .then((roles) => ({ roles, error: null as string | null }))
+          .catch((err) => ({
+            roles: null,
+            error: err instanceof Error ? err.message : "Load roles failed",
+          })),
         fetchApps(),
         fetchAddons().catch(() => ({ addons: [] as AddonRecord[] })),
         fetchModels().catch(() => ({ models: [] as ModelRecord[] })),
       ]);
       setMembers(mem.members ?? []);
+      setTeamRoles(rolesRes.roles);
+      if (rolesRes.error) {
+        setActionMsg(rolesRes.error);
+      }
       setApps(appsRes.apps);
       setSelectedSlug(appsRes.apps[0]?.slug || "");
       setAddons(addonsRes.addons.filter((a) => a.type !== "model"));
       setModels(modelsRes.models);
       setActionMsg(`Switched to team ${slug}`);
+      return true;
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : "Switch team failed");
+      return false;
     } finally {
       setTeamBusy(false);
     }
   }
 
-  async function handleInviteMember() {
-    if (!currentTeam || !inviteEmail.trim()) return;
+  async function handleInviteMember(emailArg?: string, roleArg = "member") {
+    const email = (emailArg ?? inviteEmail).trim();
+    if (!currentTeam || !email) {
+      return { ok: false as const };
+    }
     setTeamBusy(true);
     try {
-      const res = await inviteTeamMember(currentTeam, inviteEmail.trim());
-      setActionMsg(res.note || `Invited ${inviteEmail}`);
+      const res = await inviteTeamMember(currentTeam, email, roleArg);
+      setActionMsg(res.note || `Invited ${email}`);
       setInviteEmail("");
       const mem = await fetchTeamMembers(currentTeam);
       setMembers(mem.members ?? []);
+      return {
+        ok: true as const,
+        note: res.note || `Invited ${email}`,
+        tempPassword: res.tempPassword,
+        emailSent: res.emailSent,
+      };
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : "Invite failed");
+      return { ok: false as const };
     } finally {
       setTeamBusy(false);
     }
   }
 
-  async function handleCreateTeam() {
-    if (!newTeamName.trim()) return;
+  async function handleUpdateMemberRole(userId: string, role: string) {
+    if (!currentTeam || !userId || !role) return false;
     setTeamBusy(true);
     try {
-      const res = await createTeam(newTeamName.trim());
+      await updateTeamMemberRole(currentTeam, userId, role);
+      const mem = await fetchTeamMembers(currentTeam);
+      setMembers(mem.members ?? []);
+      setActionMsg(`Updated role to ${role}`);
+      return true;
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : "Role update failed");
+      return false;
+    } finally {
+      setTeamBusy(false);
+    }
+  }
+
+  async function handleRemoveMember(userId: string) {
+    if (!currentTeam || !userId) return false;
+    setTeamBusy(true);
+    try {
+      await removeTeamMember(currentTeam, userId);
+      const mem = await fetchTeamMembers(currentTeam);
+      setMembers(mem.members ?? []);
+      setActionMsg("Member removed");
+      return true;
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : "Remove failed");
+      return false;
+    } finally {
+      setTeamBusy(false);
+    }
+  }
+
+  async function handleSaveTeamRoles(
+    rolePermissions: Record<string, string[]>,
+  ) {
+    if (!currentTeam) return false;
+    setTeamBusy(true);
+    try {
+      const res = await updateTeamRoles(currentTeam, rolePermissions);
+      const roles = await fetchTeamRoles(currentTeam).catch(() => null);
+      setTeamRoles(roles);
+      setActionMsg(res.note || "Role permissions saved");
+      return true;
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : "Save roles failed");
+      return false;
+    } finally {
+      setTeamBusy(false);
+    }
+  }
+
+  async function handleRefreshTeamRoles(): Promise<TeamRolesPayload | null> {
+    if (!currentTeam) return null;
+    try {
+      const roles = await fetchTeamRoles(currentTeam);
+      setTeamRoles(roles);
+      return roles;
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : "Load roles failed");
+      return null;
+    }
+  }
+
+  async function handleRenameTeam(nameArg: string) {
+    const name = nameArg.trim();
+    if (!currentTeam || !name) return false;
+    setTeamBusy(true);
+    try {
+      const res = await renameTeam(currentTeam, name);
+      const list = await fetchTeams();
+      setTeams(list.teams ?? []);
+      setActionMsg(res.note || `Renamed team to ${name}`);
+      return true;
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : "Rename failed");
+      return false;
+    } finally {
+      setTeamBusy(false);
+    }
+  }
+
+  async function handleCreateTeam(nameArg?: string) {
+    const name = (nameArg ?? newTeamName).trim();
+    if (!name) return false;
+    setTeamBusy(true);
+    try {
+      const res = await createTeam(name);
       setNewTeamName("");
       const list = await fetchTeams();
       setTeams(list.teams ?? []);
       await handleSwitchTeam(res.team.slug);
       setActionMsg(`Created team ${res.team.slug}`);
+      return true;
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : "Create team failed");
+      return false;
     } finally {
       setTeamBusy(false);
     }
@@ -997,9 +1271,12 @@ function useDashboardState() {
     setAuthUser(null);
     setTeams([]);
     setMembers([]);
+    setTeamRoles(null);
     setCurrentTeam("");
     setApps([]);
     setDeploys([]);
+    setMustChangePassword(false);
+    setLoginPassword("");
     setNeedsLogin(true);
     setActionMsg("Signed out. Sign in again to use your team.");
   }
@@ -1017,17 +1294,20 @@ function useDashboardState() {
     secretValue, setSecretValue, revealedSecrets, metricsSeries, metricsError,
     previews, policy, previewBusy, scaleBusy, scaleInput, setScaleInput,
     scaleService, setScaleService, authUser, teams, currentTeam, members,
-    loginEmail, setLoginEmail, loginName, setLoginName, inviteEmail, setInviteEmail,
+    teamRoles, loginEmail, setLoginEmail, loginName, setLoginName,
+    loginPassword, setLoginPassword, inviteEmail, setInviteEmail,
     newTeamName, setNewTeamName, teamBusy, selectedApp, agentConnected, canRollback,
-    sessionReady, needsLogin, loginError, wizardOpen, setWizardOpen, deploySuccess,
+    sessionReady, needsLogin, mustChangePassword, loginError, wizardOpen, setWizardOpen, wizardPrefill, setWizardPrefill, deploySuccess,
     setDeploySuccess, onWizardSuccess, onDeployExampleQuick, refreshAppsAndDeploys,
     firstRun, firstRunPhase, primaryCta, hasApps,
     onRollback, onScale, onAttachDomain, onConnectDev, onConnectPAT,
-    onDisconnectGitHub, onLinkAndDeploy, onDestroyPreview, onCreateAddon, onDestroyAddon,
+    onDisconnectGitHub, onLinkAndDeploy, onDestroyPreview, onDestroyApp, onCreateAddon, onDestroyAddon,
     onCreateModel, onStopModel, onAttachModel, onDetachModel, onAttachAddon, onDetachAddon,
-    onReveal, onSetSecret, onRevealSecret, onUnsetSecret, handleDevLogin, handleSwitchTeam,
-    handleInviteMember, handleCreateTeam, handleLogout, formatBytes, getApiBase, getStoredToken,
-    getStoredEmail, githubOAuthStartURL,
+    onReveal, onSetSecret, onRevealSecret, onUnsetSecret,
+    handlePasswordLogin, handleRegister, handleCompleteOnboarding, handleDevLogin,
+    handleSwitchTeam, handleInviteMember, handleUpdateMemberRole, handleRemoveMember,
+    handleSaveTeamRoles, handleRefreshTeamRoles, handleCreateTeam, handleRenameTeam,
+    handleLogout, formatBytes, getApiBase, getStoredToken, getStoredEmail, githubOAuthStartURL, startGitHubOAuth,
   };
 }
 

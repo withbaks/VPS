@@ -59,6 +59,9 @@ func teamSchemaStatements() []string {
 		`CREATE INDEX IF NOT EXISTS api_tokens_user_idx ON api_tokens (user_id)`,
 		`ALTER TABLE apps ADD COLUMN IF NOT EXISTS team_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE addons ADD COLUMN IF NOT EXISTS team_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE teams ADD COLUMN IF NOT EXISTS role_permissions JSONB NOT NULL DEFAULT '{}'`,
+		`ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE`,
 		`CREATE INDEX IF NOT EXISTS apps_team_id_idx ON apps (team_id)`,
 		`CREATE INDEX IF NOT EXISTS addons_team_id_idx ON addons (team_id)`,
 	}
@@ -69,19 +72,23 @@ func init() {
 }
 
 type User struct {
-	ID          string    `json:"id"`
-	Email       string    `json:"email"`
-	Name        string    `json:"name"`
-	GitHubLogin string    `json:"githubLogin,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID                 string    `json:"id"`
+	Email              string    `json:"email"`
+	Name               string    `json:"name"`
+	GitHubLogin        string    `json:"githubLogin,omitempty"`
+	CreatedAt          time.Time `json:"createdAt"`
+	MustChangePassword bool      `json:"mustChangePassword,omitempty"`
+	HasPassword        bool      `json:"hasPassword,omitempty"`
+	PasswordHash       string    `json:"-"`
 }
 
 type Team struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Slug      string    `json:"slug"`
-	CreatedAt time.Time `json:"createdAt"`
-	Role      string    `json:"role,omitempty"` // populated when listed for a user
+	ID               string              `json:"id"`
+	Name             string              `json:"name"`
+	Slug             string              `json:"slug"`
+	CreatedAt        time.Time           `json:"createdAt"`
+	Role             string              `json:"role,omitempty"` // populated when listed for a user
+	RolePermissions  map[string][]string `json:"rolePermissions,omitempty"`
 }
 
 type TeamMember struct {
@@ -115,15 +122,6 @@ func HashAPIToken(raw string) string {
 
 func NormalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
-}
-
-func NormalizeRole(role string) string {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case RoleOwner:
-		return RoleOwner
-	default:
-		return RoleMember
-	}
 }
 
 func (s *Store) EnsureDefaultTenancy() error {
@@ -186,17 +184,29 @@ ON CONFLICT (token_hash) DO NOTHING
 	if _, err := s.db.Exec(`UPDATE addons SET team_id = $1 WHERE team_id = '' OR team_id IS NULL`, teamID); err != nil {
 		return fmt.Errorf("migrate addons team_id: %w", err)
 	}
+
+	// Local default account gets a known password if none is set yet.
+	var pw string
+	_ = s.db.QueryRow(`SELECT COALESCE(password_hash, '') FROM users WHERE id = $1`, userID).Scan(&pw)
+	if pw == "" {
+		if err := s.SetUserPassword(userID, "baks-local-dev", false); err != nil {
+			return fmt.Errorf("seed default password: %w", err)
+		}
+	}
 	return nil
 }
 
 func (s *Store) GetUser(id string) (*User, bool) {
 	var u User
 	err := s.db.QueryRow(`
-SELECT id, email, name, github_login, created_at FROM users WHERE id = $1
-`, id).Scan(&u.ID, &u.Email, &u.Name, &u.GitHubLogin, &u.CreatedAt)
+SELECT id, email, name, github_login, created_at,
+       COALESCE(password_hash, ''), COALESCE(must_change_password, FALSE)
+FROM users WHERE id = $1
+`, id).Scan(&u.ID, &u.Email, &u.Name, &u.GitHubLogin, &u.CreatedAt, &u.PasswordHash, &u.MustChangePassword)
 	if err != nil {
 		return nil, false
 	}
+	u.HasPassword = u.PasswordHash != ""
 	return &u, true
 }
 
@@ -204,11 +214,14 @@ func (s *Store) GetUserByEmail(email string) (*User, bool) {
 	email = NormalizeEmail(email)
 	var u User
 	err := s.db.QueryRow(`
-SELECT id, email, name, github_login, created_at FROM users WHERE email = $1
-`, email).Scan(&u.ID, &u.Email, &u.Name, &u.GitHubLogin, &u.CreatedAt)
+SELECT id, email, name, github_login, created_at,
+       COALESCE(password_hash, ''), COALESCE(must_change_password, FALSE)
+FROM users WHERE email = $1
+`, email).Scan(&u.ID, &u.Email, &u.Name, &u.GitHubLogin, &u.CreatedAt, &u.PasswordHash, &u.MustChangePassword)
 	if err != nil {
 		return nil, false
 	}
+	u.HasPassword = u.PasswordHash != ""
 	return &u, true
 }
 
@@ -235,8 +248,8 @@ func (s *Store) EnsureUser(email, name string) (*User, error) {
 		CreatedAt: now,
 	}
 	_, err := s.db.Exec(`
-INSERT INTO users (id, email, name, github_login, created_at)
-VALUES ($1,$2,$3,'',$4)
+INSERT INTO users (id, email, name, github_login, created_at, password_hash, must_change_password)
+VALUES ($1,$2,$3,'',$4,'',FALSE)
 `, u.ID, u.Email, u.Name, u.CreatedAt)
 	if err != nil {
 		return nil, err
@@ -244,15 +257,253 @@ VALUES ($1,$2,$3,'',$4)
 	return u, nil
 }
 
+func (s *Store) RegisterUser(email, name, password string) (*User, error) {
+	email = NormalizeEmail(email)
+	if email == "" {
+		return nil, fmt.Errorf("email required")
+	}
+	if _, ok := s.GetUserByEmail(email); ok {
+		return nil, fmt.Errorf("an account with that email already exists")
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if strings.TrimSpace(name) == "" {
+		name = strings.Split(email, "@")[0]
+	}
+	u := &User{
+		ID:          fmt.Sprintf("usr_%d", now.UnixNano()),
+		Email:       email,
+		Name:        strings.TrimSpace(name),
+		CreatedAt:   now,
+		HasPassword: true,
+	}
+	_, err = s.db.Exec(`
+INSERT INTO users (id, email, name, github_login, created_at, password_hash, must_change_password)
+VALUES ($1,$2,$3,'',$4,$5,FALSE)
+`, u.ID, u.Email, u.Name, u.CreatedAt, hash)
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+func (s *Store) AuthenticateUser(email, password string) (*User, error) {
+	u, ok := s.GetUserByEmail(email)
+	if !ok {
+		return nil, fmt.Errorf("invalid email or password")
+	}
+	if !CheckPassword(u.PasswordHash, password) {
+		return nil, fmt.Errorf("invalid email or password")
+	}
+	u.PasswordHash = ""
+	return u, nil
+}
+
+func (s *Store) SetUserPassword(userID, password string, mustChange bool) error {
+	hash, err := HashPassword(password)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.Exec(`
+UPDATE users SET password_hash = $1, must_change_password = $2 WHERE id = $3
+`, hash, mustChange, userID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("user not found")
+	}
+	return nil
+}
+
+func (s *Store) UpdateUserProfile(userID, name string) (*User, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("name required")
+	}
+	res, err := s.db.Exec(`UPDATE users SET name = $1 WHERE id = $2`, name, userID)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return nil, fmt.Errorf("user not found")
+	}
+	u, ok := s.GetUser(userID)
+	if !ok {
+		return nil, fmt.Errorf("user not found")
+	}
+	u.PasswordHash = ""
+	return u, nil
+}
+
+func (s *Store) ChangePassword(userID, currentPassword, newPassword string) error {
+	u, ok := s.GetUser(userID)
+	if !ok {
+		return fmt.Errorf("user not found")
+	}
+	if u.PasswordHash != "" && !u.MustChangePassword {
+		if !CheckPassword(u.PasswordHash, currentPassword) {
+			return fmt.Errorf("current password is incorrect")
+		}
+	}
+	return s.SetUserPassword(userID, newPassword, false)
+}
+
+// InviteOrAddMember ensures the user exists, sets a temporary password when
+// needed, and adds them to the team. tempPassword is only returned when freshly set.
+func (s *Store) InviteOrAddMember(teamID, email, role string) (*TeamMember, string, bool, error) {
+	role = NormalizeRole(role)
+	email = NormalizeEmail(email)
+	if email == "" {
+		return nil, "", false, fmt.Errorf("email required")
+	}
+
+	existing, existed := s.GetUserByEmail(email)
+	u, err := s.EnsureUser(email, "")
+	if err != nil {
+		return nil, "", false, err
+	}
+
+	tempPassword := ""
+	createdCreds := false
+	if !existed || existing == nil || existing.PasswordHash == "" {
+		temp, err := GenerateTempPassword()
+		if err != nil {
+			return nil, "", false, err
+		}
+		if err := s.SetUserPassword(u.ID, temp, true); err != nil {
+			return nil, "", false, err
+		}
+		tempPassword = temp
+		createdCreds = true
+		u.MustChangePassword = true
+		u.HasPassword = true
+	}
+
+	now := time.Now().UTC()
+	_, err = s.db.Exec(`
+INSERT INTO team_members (team_id, user_id, role, created_at)
+VALUES ($1,$2,$3,$4)
+ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role
+`, teamID, u.ID, role, now)
+	if err != nil {
+		return nil, "", false, err
+	}
+
+	fresh, ok := s.GetUser(u.ID)
+	if ok {
+		u = fresh
+	}
+	return &TeamMember{
+		TeamID:    teamID,
+		UserID:    u.ID,
+		Role:      role,
+		Email:     u.Email,
+		Name:      u.Name,
+		CreatedAt: now,
+	}, tempPassword, createdCreds, nil
+}
+
 func (s *Store) GetTeam(idOrSlug string) (*Team, bool) {
 	var t Team
+	var raw []byte
 	err := s.db.QueryRow(`
-SELECT id, name, slug, created_at FROM teams WHERE id = $1 OR slug = $1
-`, idOrSlug).Scan(&t.ID, &t.Name, &t.Slug, &t.CreatedAt)
+SELECT id, name, slug, created_at, COALESCE(role_permissions, '{}'::jsonb)
+FROM teams WHERE id = $1 OR slug = $1
+`, idOrSlug).Scan(&t.ID, &t.Name, &t.Slug, &t.CreatedAt, &raw)
 	if err != nil {
 		return nil, false
 	}
+	parsed, _ := ParseRolePermissionsJSON(raw)
+	t.RolePermissions = MergeRolePermissions(parsed)
 	return &t, true
+}
+
+func (s *Store) SetTeamRolePermissions(teamID string, matrix map[string][]string) (*Team, error) {
+	raw, err := MarshalRolePermissions(matrix)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.db.Exec(`UPDATE teams SET role_permissions = $1::jsonb WHERE id = $2`, string(raw), teamID)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return nil, fmt.Errorf("team not found")
+	}
+	t, ok := s.GetTeam(teamID)
+	if !ok {
+		return nil, fmt.Errorf("team not found")
+	}
+	return t, nil
+}
+
+func (s *Store) RenameTeam(teamIDOrSlug, name string) (*Team, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("team name required")
+	}
+	t, ok := s.GetTeam(teamIDOrSlug)
+	if !ok {
+		return nil, fmt.Errorf("team not found")
+	}
+	_, err := s.db.Exec(`UPDATE teams SET name = $1 WHERE id = $2`, name, t.ID)
+	if err != nil {
+		return nil, err
+	}
+	t.Name = name
+	return t, nil
+}
+
+func (s *Store) UpdateMemberRole(teamID, userID, role string) (*TeamMember, error) {
+	role = NormalizeRole(role)
+	var current string
+	err := s.db.QueryRow(
+		`SELECT role FROM team_members WHERE team_id = $1 AND user_id = $2`,
+		teamID, userID,
+	).Scan(&current)
+	if err == sql.ErrNoRows {
+		return nil, fmt.Errorf("member not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if current == RoleOwner && role != RoleOwner {
+		var owners int
+		if err := s.db.QueryRow(
+			`SELECT COUNT(*) FROM team_members WHERE team_id = $1 AND role = $2`,
+			teamID, RoleOwner,
+		).Scan(&owners); err != nil {
+			return nil, err
+		}
+		if owners <= 1 {
+			return nil, fmt.Errorf("cannot demote the last owner")
+		}
+	}
+	_, err = s.db.Exec(
+		`UPDATE team_members SET role = $1 WHERE team_id = $2 AND user_id = $3`,
+		role, teamID, userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	var m TeamMember
+	err = s.db.QueryRow(`
+SELECT m.team_id, m.user_id, m.role, u.email, u.name, m.created_at
+FROM team_members m
+JOIN users u ON u.id = m.user_id
+WHERE m.team_id = $1 AND m.user_id = $2
+`, teamID, userID).Scan(&m.TeamID, &m.UserID, &m.Role, &m.Email, &m.Name, &m.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
 }
 
 func (s *Store) CreateTeam(name, ownerUserID string) (*Team, error) {
@@ -395,28 +646,8 @@ ORDER BY m.role ASC, u.email ASC
 }
 
 func (s *Store) AddTeamMember(teamID, email, role string) (*TeamMember, error) {
-	role = NormalizeRole(role)
-	u, err := s.EnsureUser(email, "")
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().UTC()
-	_, err = s.db.Exec(`
-INSERT INTO team_members (team_id, user_id, role, created_at)
-VALUES ($1,$2,$3,$4)
-ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role
-`, teamID, u.ID, role, now)
-	if err != nil {
-		return nil, err
-	}
-	return &TeamMember{
-		TeamID:    teamID,
-		UserID:    u.ID,
-		Role:      role,
-		Email:     u.Email,
-		Name:      u.Name,
-		CreatedAt: now,
-	}, nil
+	m, _, _, err := s.InviteOrAddMember(teamID, email, role)
+	return m, err
 }
 
 func (s *Store) RemoveTeamMember(teamID, userID string) error {
@@ -498,6 +729,7 @@ FROM api_tokens WHERE token_hash = $1
 	if !ok {
 		return nil, fmt.Errorf("token user missing")
 	}
+	u.PasswordHash = ""
 	_, _ = s.db.Exec(`UPDATE api_tokens SET last_used_at = $1 WHERE id = $2`, time.Now().UTC(), tok.ID)
 	return &AuthPrincipal{User: u, Token: &tok}, nil
 }

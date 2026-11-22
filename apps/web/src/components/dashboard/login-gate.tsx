@@ -14,29 +14,34 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "cn";
 
+type Mode = "login" | "register";
+
 export function LoginGate({
   email,
   name,
+  password,
   onEmailChange,
   onNameChange,
-  onContinue,
+  onPasswordChange,
+  onLogin,
+  onRegister,
   busy,
   error,
-  storedEmail,
-  onContinueAsStored,
 }: {
   email: string;
   name: string;
+  password: string;
   onEmailChange: (v: string) => void;
   onNameChange: (v: string) => void;
-  onContinue: () => void;
+  onPasswordChange: (v: string) => void;
+  onLogin: () => void;
+  onRegister: () => void;
   busy?: boolean;
   error?: string;
-  storedEmail?: string;
-  onContinueAsStored?: () => void;
 }) {
   const { theme, setTheme, resolvedTheme } = useTheme();
   const [mounted, setMounted] = React.useState(false);
+  const [mode, setMode] = React.useState<Mode>("login");
   React.useEffect(() => setMounted(true), []);
 
   return (
@@ -113,7 +118,8 @@ export function LoginGate({
           </p>
         </div>
         <p className="relative font-mono text-[11px] text-muted-foreground/80">
-          Sign in to bind the dashboard to your session and default team.
+          Sign in with email and password. Invited teammates get a temporary
+          password by email.
         </p>
       </aside>
 
@@ -129,34 +135,20 @@ export function LoginGate({
             id="login-gate-title"
             className="mt-1 text-2xl font-semibold tracking-tight text-foreground"
           >
-            Sign in to continue
+            {mode === "login" ? "Sign in" : "Create account"}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-            Sign in with any email and name to create your session and team.
+            {mode === "login"
+              ? "Use your email and password. Invites include a temporary password."
+              : "Create an owner account for this control plane."}
           </p>
-
-          {storedEmail && onContinueAsStored ? (
-            <div className="mt-5 rounded-xl border border-hairline/60 bg-secondary px-3 py-3">
-              <p className="text-sm text-foreground">
-                Continue as{" "}
-                <span className="font-mono text-xs">{storedEmail}</span>?
-              </p>
-              <Button
-                type="button"
-                className="mt-3 w-full"
-                disabled={busy}
-                onClick={onContinueAsStored}
-              >
-                {busy ? "Signing in..." : `Continue as ${storedEmail}`}
-              </Button>
-            </div>
-          ) : null}
 
           <form
             className="mt-5 space-y-4"
             onSubmit={(e) => {
               e.preventDefault();
-              onContinue();
+              if (mode === "login") onLogin();
+              else onRegister();
             }}
           >
             <div className="space-y-1.5">
@@ -177,21 +169,46 @@ export function LoginGate({
                 aria-required="true"
               />
             </div>
+
+            {mode === "register" ? (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="login-name"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  Name
+                </label>
+                <Input
+                  id="login-name"
+                  type="text"
+                  autoComplete="name"
+                  required
+                  value={name}
+                  onChange={(e) => onNameChange(e.target.value)}
+                  placeholder="You"
+                  aria-required="true"
+                />
+              </div>
+            ) : null}
+
             <div className="space-y-1.5">
               <label
-                htmlFor="login-name"
+                htmlFor="login-password"
                 className="text-xs font-medium text-muted-foreground"
               >
-                Name
+                Password
               </label>
               <Input
-                id="login-name"
-                type="text"
-                autoComplete="name"
+                id="login-password"
+                type="password"
+                autoComplete={
+                  mode === "login" ? "current-password" : "new-password"
+                }
                 required
-                value={name}
-                onChange={(e) => onNameChange(e.target.value)}
-                placeholder="You"
+                minLength={8}
+                value={password}
+                onChange={(e) => onPasswordChange(e.target.value)}
+                placeholder="At least 8 characters"
                 aria-required="true"
               />
             </div>
@@ -209,15 +226,47 @@ export function LoginGate({
             <Button
               type="submit"
               className="w-full"
-              disabled={busy || !email.trim() || !name.trim()}
+              disabled={
+                busy ||
+                !email.trim() ||
+                !password.trim() ||
+                (mode === "register" && !name.trim())
+              }
             >
-              {busy ? "Signing in..." : "Sign in"}
+              {busy
+                ? mode === "login"
+                  ? "Signing in..."
+                  : "Creating..."
+                : mode === "login"
+                  ? "Sign in"
+                  : "Create account"}
             </Button>
           </form>
 
-          <p className="mt-4 font-mono text-[11px] leading-relaxed text-muted-foreground">
-            Session is stored in localStorage (same as Teams login). CLI: baks
-            login --email you@example.com --name You
+          <p className="mt-4 text-sm text-muted-foreground">
+            {mode === "login" ? (
+              <>
+                No account yet?{" "}
+                <button
+                  type="button"
+                  className="font-medium text-foreground underline-offset-4 hover:underline"
+                  onClick={() => setMode("register")}
+                >
+                  Create one
+                </button>
+              </>
+            ) : (
+              <>
+                Already have an account?{" "}
+                <button
+                  type="button"
+                  className="font-medium text-foreground underline-offset-4 hover:underline"
+                  onClick={() => setMode("login")}
+                >
+                  Sign in
+                </button>
+              </>
+            )}
           </p>
         </div>
       </main>

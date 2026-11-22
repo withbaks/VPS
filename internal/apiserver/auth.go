@@ -94,9 +94,11 @@ func isPublicPath(path string) bool {
 		return true
 	case strings.HasPrefix(path, "/v1/webhooks/"):
 		return true
-	case path == "/v1/github/oauth/start" || path == "/v1/github/oauth/callback":
+	case path == "/v1/github/oauth/callback":
 		return true
 	case path == "/v1/auth/dev-login" || path == "/v1/auth/token-login":
+		return true
+	case path == "/v1/auth/login" || path == "/v1/auth/register":
 		return true
 	default:
 		return false
@@ -123,6 +125,15 @@ func (s *Server) withAuthMiddleware(next http.Handler) http.Handler {
 			}
 			next.ServeHTTP(w, withAuth(r, &RequestAuth{Agent: true, Explicit: true}))
 			return
+		}
+
+		// Artifact downloads are fetched by the agent during deploy.
+		if strings.HasPrefix(r.URL.Path, "/v1/artifacts/") {
+			raw := bearerToken(r)
+			if validAgentToken(raw) {
+				next.ServeHTTP(w, withAuth(r, &RequestAuth{Agent: true, Explicit: true}))
+				return
+			}
 		}
 
 		auth, err := s.resolveAuth(r)
@@ -280,11 +291,137 @@ func (s *Server) canAccessAddon(a *RequestAuth, addon *store.Addon) bool {
 
 func (s *Server) registerAuthRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/auth/dev-login", s.handleDevLogin)
+	mux.HandleFunc("POST /v1/auth/login", s.handlePasswordLogin)
+	mux.HandleFunc("POST /v1/auth/register", s.handleRegister)
+	mux.HandleFunc("POST /v1/auth/change-password", s.handleChangePassword)
+	mux.HandleFunc("PATCH /v1/auth/me", s.handleUpdateProfile)
 	mux.HandleFunc("POST /v1/auth/token-login", s.handleTokenLogin)
 	mux.HandleFunc("GET /v1/auth/me", s.handleAuthMe)
 	mux.HandleFunc("POST /v1/auth/tokens", s.handleCreateToken)
 	mux.HandleFunc("GET /v1/auth/tokens", s.handleListTokens)
 	mux.HandleFunc("DELETE /v1/auth/tokens/{id}", s.handleRevokeToken)
+}
+
+func (s *Server) issueSession(w http.ResponseWriter, u *store.User, tokenName string) {
+	team, err := s.Store.EnsurePersonalTeam(u)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	tok, err := s.Store.CreateAPIToken(u.ID, tokenName)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	teams, _ := s.Store.ListTeamsForUser(u.ID)
+	fresh, ok := s.Store.GetUser(u.ID)
+	if ok {
+		u = fresh
+	}
+	u.PasswordHash = ""
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":               u,
+		"token":              tok.Token,
+		"tokenId":            tok.ID,
+		"team":               team,
+		"teams":              teams,
+		"mustChangePassword": u.MustChangePassword,
+		"note":               "Store the token. Use Authorization: Bearer <token> and X-Baks-Team: " + team.Slug,
+	})
+}
+
+func (s *Server) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	u, err := s.Store.AuthenticateUser(req.Email, req.Password)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+		return
+	}
+	s.issueSession(w, u, "login")
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email    string `json:"email"`
+		Name     string `json:"name"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	u, err := s.Store.RegisterUser(req.Email, req.Name, req.Password)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.issueSession(w, u, "register")
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	a := s.requireAuth(w, r)
+	if a == nil {
+		return
+	}
+	var req struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+		Name            string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	if err := s.Store.ChangePassword(a.User.ID, req.CurrentPassword, req.NewPassword); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	var user *store.User
+	if strings.TrimSpace(req.Name) != "" {
+		updated, err := s.Store.UpdateUserProfile(a.User.ID, req.Name)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		user = updated
+	} else {
+		user, _ = s.Store.GetUser(a.User.ID)
+	}
+	if user != nil {
+		user.PasswordHash = ""
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":               user,
+		"mustChangePassword": false,
+		"note":               "Password updated.",
+	})
+}
+
+func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
+	a := s.requireAuth(w, r)
+	if a == nil {
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	u, err := s.Store.UpdateUserProfile(a.User.ID, req.Name)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": u})
 }
 
 func (s *Server) handleDevLogin(w http.ResponseWriter, r *http.Request) {
@@ -312,26 +449,7 @@ func (s *Server) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	team, err := s.Store.EnsurePersonalTeam(u)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	tok, err := s.Store.CreateAPIToken(u.ID, "dev-login")
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	teams, _ := s.Store.ListTeamsForUser(u.ID)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"user":         u,
-		"token":        tok.Token,
-		"tokenId":      tok.ID,
-		"team":         team,
-		"teams":        teams,
-		"defaultToken": email == store.DefaultUserEmail,
-		"note":         "Dev login issues an API token. Pass Authorization: Bearer <token> and optional X-Baks-Team. Local-trust only, not SSO.",
-	})
+	s.issueSession(w, u, "dev-login")
 }
 
 func (s *Server) handleTokenLogin(w http.ResponseWriter, r *http.Request) {
@@ -374,14 +492,20 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	user := a.User
+	if fresh, ok := s.Store.GetUser(a.User.ID); ok {
+		fresh.PasswordHash = ""
+		user = fresh
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":     a.User,
-		"team":     a.Team,
-		"role":     a.Role,
-		"teams":    teams,
-		"explicit": a.Explicit,
-		"authMode": map[string]any{"required": s.authRequired()},
-		"tokenId":  a.TokenID,
+		"user":               user,
+		"team":               a.Team,
+		"role":               a.Role,
+		"teams":              teams,
+		"explicit":           a.Explicit,
+		"authMode":           map[string]any{"required": s.authRequired()},
+		"tokenId":            a.TokenID,
+		"mustChangePassword": user.MustChangePassword,
 	})
 }
 

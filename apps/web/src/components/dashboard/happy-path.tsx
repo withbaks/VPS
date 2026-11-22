@@ -13,9 +13,12 @@ import { cn } from "cn";
 
 /** Shared day-one ladder used by Overview + Apps empty states. */
 export const HAPPY_PATH_LOGIN =
-  "baks login --email you@example.com --name You";
+  "./bin/baks login --email you@example.com --name You";
+export const HAPPY_PATH_BOOTSTRAP = "make bootstrap";
 export const HAPPY_PATH_DEPLOY =
-  "baks deploy --name hello --dir examples/hello";
+  "./bin/baks deploy --name hello --dir examples/hello";
+export const HAPPY_PATH_DEPLOY_CLI =
+  "./bin/baks deploy --name my-app --dir .";
 export const HAPPY_PATH_OPEN = "open http://hello.localhost:43181";
 export const HAPPY_PATH_OPEN_HTTPS = "https://hello.localhost:43180";
 export const HAPPY_PATH_TRUST =
@@ -38,7 +41,7 @@ const CHECKLIST = [
   },
   {
     id: 3,
-    title: "Deploy example hello",
+    title: "Deploy test sample (hello)",
     hint: HAPPY_PATH_DEPLOY,
   },
   {
@@ -271,12 +274,12 @@ export function HappyPathLadder({
     <EmptyState
       icon={RocketIcon}
       title={title}
-      description="Deploy the bundled hello example, then open the HTTP demo URL."
+      description="Deploy a test sample (bundled hello), or ship your own code from GitHub / CLI."
       actions={
         <>
           {onDeployClick ? (
             <Button size="sm" onClick={onDeployClick}>
-              Deploy example hello
+              Deploy test sample
             </Button>
           ) : null}
           <Button

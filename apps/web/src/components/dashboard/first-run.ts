@@ -28,7 +28,7 @@ export type FirstRunState = {
 
 const BOOTSTRAP_HINT = "make bootstrap && ./bin/baks doctor";
 const AGENT_HINT =
-  "baks init   # or restart the agent: go run ./cmd/agent";
+  "./bin/baks init   # or restart the agent: go run ./cmd/agent";
 
 export { BOOTSTRAP_HINT, AGENT_HINT };
 
@@ -121,11 +121,11 @@ export function deriveFirstRunState(input: {
       phase: "wrong_team",
       hasApps: false,
       stepIndex: 3,
-      stepLabel: "Deploy example hello",
-      primaryCta: { label: "Deploy example hello", action: "deploy" },
+      stepLabel: "Deploy a test sample",
+      primaryCta: { label: "Deploy test sample", action: "deploy" },
       title: "Deploy your first app",
       description:
-        "No apps on this team yet. Deploy the bundled hello example, or switch team in the header if you expected existing apps.",
+        "No apps on this team yet. Run a test deployment of the bundled hello sample, link GitHub for your real project, or switch team in the header if you expected existing apps.",
     };
   }
 
@@ -133,10 +133,10 @@ export function deriveFirstRunState(input: {
     phase: "ready_to_deploy",
     hasApps: false,
     stepIndex: 3,
-    stepLabel: "Deploy example hello",
-    primaryCta: { label: "Deploy example hello", action: "deploy" },
+    stepLabel: "Deploy a test sample",
+    primaryCta: { label: "Deploy test sample", action: "deploy" },
     title: "Deploy your first app",
     description:
-      "One click ships the bundled hello example. Then open the HTTP URL to see it live.",
+      "Use Deploy to ship from GitHub or a folder. Or run a test deployment of the bundled hello sample, then open the HTTP URL.",
   };
 }

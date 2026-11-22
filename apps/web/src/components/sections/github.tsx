@@ -31,15 +31,26 @@ export function GithubSection() {
     onDisconnectGitHub,
     onLinkAndDeploy,
     githubOAuthStartURL,
+    startGitHubOAuth,
   } = useDashboard();
 
   const connected = Boolean(github?.connected);
+
+  async function onOAuthConnect() {
+    try {
+      const url = await startGitHubOAuth();
+      window.location.href = url;
+    } catch {
+      // Fall back only if somehow start fails without oauthConfigured
+      window.location.href = githubOAuthStartURL();
+    }
+  }
 
   return (
     <div className="animate-rise space-y-4">
       <PageHeader
         title="GitHub"
-        description="Connect, link a repo, then deploy from the control plane."
+        description="Connect your GitHub account, link a repo, then deploy from the control plane."
         badge={
           <Badge
             variant="outline"
@@ -73,11 +84,9 @@ export function GithubSection() {
                   <Button
                     size="sm"
                     disabled={githubBusy}
-                    onClick={() => {
-                      window.location.href = githubOAuthStartURL();
-                    }}
+                    onClick={() => void onOAuthConnect()}
                   >
-                    OAuth with GitHub
+                    Connect with GitHub
                   </Button>
                 ) : null}
                 <Button

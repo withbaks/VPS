@@ -11,7 +11,7 @@ func TestIsPublicPath(t *testing.T) {
 		"/health":                   true,
 		"/v1/status":                true,
 		"/v1/webhooks/github":       true,
-		"/v1/github/oauth/start":    true,
+		"/v1/github/oauth/start":    false, // requires auth; binds state to the logged-in user
 		"/v1/github/oauth/callback": true,
 		"/v1/auth/dev-login":        true,
 		"/v1/auth/token-login":      true,

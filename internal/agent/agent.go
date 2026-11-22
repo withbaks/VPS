@@ -740,7 +740,12 @@ func (d *Daemon) materializeSource(job *deployJob) (string, error) {
 		return dest, nil
 	}
 
-	resp, err := d.client.Get(d.cfg.APIURL + "/v1/artifacts/" + job.ArtifactID)
+	req, err := http.NewRequest(http.MethodGet, d.cfg.APIURL+"/v1/artifacts/"+job.ArtifactID, nil)
+	if err != nil {
+		return "", err
+	}
+	d.authorize(req)
+	resp, err := d.client.Do(req)
 	if err != nil {
 		return "", err
 	}

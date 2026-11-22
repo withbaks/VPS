@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/app-shell";
 import { DashboardProvider, useDashboard } from "@/components/dashboard/provider";
 import { LoginGate } from "@/components/dashboard/login-gate";
+import { OnboardingGate } from "@/components/dashboard/onboarding-gate";
+import { ToastProvider } from "@/components/ui/toast";
 
 function ShellWithAuth({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -15,14 +17,18 @@ function ShellWithAuth({ children }: { children: React.ReactNode }) {
     handleLogout,
     sessionReady,
     needsLogin,
+    mustChangePassword,
     loginEmail,
     setLoginEmail,
     loginName,
     setLoginName,
-    handleDevLogin,
+    loginPassword,
+    setLoginPassword,
+    handlePasswordLogin,
+    handleRegister,
+    handleCompleteOnboarding,
     teamBusy,
     loginError,
-    getStoredEmail,
     state,
     error,
   } = useDashboard();
@@ -38,13 +44,14 @@ function ShellWithAuth({ children }: { children: React.ReactNode }) {
   }
 
   if (needsLogin || !authUser) {
-    const remembered = getStoredEmail?.() || "";
     return (
       <LoginGate
         email={loginEmail}
         name={loginName}
+        password={loginPassword}
         onEmailChange={setLoginEmail}
         onNameChange={setLoginName}
+        onPasswordChange={setLoginPassword}
         busy={teamBusy}
         error={
           loginError ||
@@ -52,23 +59,32 @@ function ShellWithAuth({ children }: { children: React.ReactNode }) {
             ? error || "Control plane unreachable. Run make bootstrap."
             : "")
         }
-        storedEmail={remembered || undefined}
-        onContinueAsStored={
-          remembered
-            ? () => {
-                void handleDevLogin({
-                  email: remembered,
-                  name: loginName.trim() || remembered.split("@")[0] || "You",
-                }).then((ok: boolean) => {
-                  if (ok) router.replace("/");
-                });
-              }
-            : undefined
-        }
-        onContinue={() => {
-          void handleDevLogin().then((ok: boolean) => {
+        onLogin={() => {
+          void handlePasswordLogin().then((ok: boolean) => {
             if (ok) router.replace("/");
           });
+        }}
+        onRegister={() => {
+          void handleRegister().then((ok: boolean) => {
+            if (ok) router.replace("/");
+          });
+        }}
+      />
+    );
+  }
+
+  if (mustChangePassword) {
+    return (
+      <OnboardingGate
+        email={authUser.email}
+        initialName={authUser.name}
+        requireName={!authUser.name || authUser.name === authUser.email.split("@")[0]}
+        busy={teamBusy}
+        error={loginError}
+        onSubmit={async (payload) => {
+          const ok = await handleCompleteOnboarding(payload);
+          if (ok) router.replace("/");
+          return ok;
         }}
       />
     );
@@ -77,11 +93,13 @@ function ShellWithAuth({ children }: { children: React.ReactNode }) {
   const active = teams.find((t: { slug: string }) => t.slug === currentTeam);
   return (
     <AppShell
-      email={authUser?.email}
-      team={currentTeam || undefined}
-      teamName={active?.name || currentTeam || undefined}
+      email={authUser.email}
+      team={currentTeam}
+      teamName={active?.name}
       teams={teams}
-      onSwitchTeam={(slug) => void handleSwitchTeam(slug)}
+      onSwitchTeam={(slug: string) => {
+        void handleSwitchTeam(slug);
+      }}
       onSignOut={handleLogout}
     >
       {children}
@@ -96,7 +114,9 @@ export default function DashboardLayout({
 }) {
   return (
     <DashboardProvider>
-      <ShellWithAuth>{children}</ShellWithAuth>
+      <ToastProvider>
+        <ShellWithAuth>{children}</ShellWithAuth>
+      </ToastProvider>
     </DashboardProvider>
   );
 }

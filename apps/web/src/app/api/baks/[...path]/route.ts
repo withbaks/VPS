@@ -24,10 +24,17 @@ async function proxy(req: NextRequest, path: string[]) {
     const ct = req.headers.get("Content-Type");
     if (ct) {
       headers["Content-Type"] = ct;
-    } else {
+    }
+    // Preserve binary multipart / octet-stream bodies. Do not force JSON.
+    const buf = await req.arrayBuffer();
+    if (buf.byteLength > 0) {
+      init.body = buf;
+      if (!ct) {
+        headers["Content-Type"] = "application/json";
+      }
+    } else if (!ct) {
       headers["Content-Type"] = "application/json";
     }
-    init.body = await req.text();
   }
 
   try {
@@ -84,6 +91,11 @@ export async function DELETE(req: NextRequest, ctx: RouteContext) {
 }
 
 export async function PUT(req: NextRequest, ctx: RouteContext) {
+  const { path } = await ctx.params;
+  return proxy(req, path);
+}
+
+export async function PATCH(req: NextRequest, ctx: RouteContext) {
   const { path } = await ctx.params;
   return proxy(req, path);
 }

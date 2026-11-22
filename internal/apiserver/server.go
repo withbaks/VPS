@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cloudwithbaks/baks/internal/mail"
 	"github.com/cloudwithbaks/baks/internal/store"
 )
 
@@ -25,6 +26,7 @@ type Server struct {
 	HTTPPort   int    // plaintext Caddy port when TLS is on (default proxy+1)
 	TLSMode    string // internal | off | acme
 	GitHub     GitHubConfig
+	Mail       mail.Sender
 }
 
 func New(st *store.Store, baseDomain string, proxyPort int, tlsMode string) *Server {
@@ -63,6 +65,7 @@ func New(st *store.Store, baseDomain string, proxyPort int, tlsMode string) *Ser
 		ProxyPort:  proxyPort,
 		HTTPPort:   httpPort,
 		TLSMode:    tlsMode,
+		Mail:       mail.NewFromEnv(),
 	}
 }
 
@@ -122,6 +125,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
 	mux.HandleFunc("GET /v1/apps", s.handleListApps)
 	mux.HandleFunc("GET /v1/apps/{id}", s.handleGetApp)
+	mux.HandleFunc("DELETE /v1/apps/{id}", s.handleDestroyApp)
+	mux.HandleFunc("POST /v1/apps/{id}/destroy", s.handleDestroyApp)
 	mux.HandleFunc("GET /v1/apps/{id}/logs", s.handleAppLogs)
 	mux.HandleFunc("POST /v1/apps/{id}/rollback", s.handleRollback)
 	mux.HandleFunc("POST /v1/apps/{id}/domains", s.handleAddDomain)
@@ -139,6 +144,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/github/connect", s.handleGitHubDisconnect)
 	mux.HandleFunc("GET /v1/github/repos", s.handleGitHubRepos)
 	mux.HandleFunc("GET /v1/github/oauth/start", s.handleGitHubOAuthStart)
+	mux.HandleFunc("POST /v1/github/oauth/start", s.handleGitHubOAuthStart)
 	mux.HandleFunc("GET /v1/github/oauth/callback", s.handleGitHubOAuthCallback)
 	mux.HandleFunc("POST /v1/webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /v1/agent/heartbeat", s.handleAgentHeartbeat)
@@ -190,7 +196,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"tlsNote":           s.tlsNote(),
 		"exampleAppURL":     s.AppURL("hello"),
 		"exampleAppHTTPURL": s.AppHTTPURL("hello"),
-		"github":            s.githubStatusPayload(),
+		"github":            s.githubStatusPayload(r),
 		"addons":            s.addonsStatusPayload(),
 		"models":            s.modelsStatusPayload(),
 		"secrets":           s.secretsStatusPayload(),
@@ -394,6 +400,23 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.publicApp(app))
+}
+
+func (s *Server) handleDestroyApp(w http.ResponseWriter, r *http.Request) {
+	app, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
+	if app == nil {
+		return
+	}
+	d, app, err := s.Store.QueueDestroy(app.ID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"deploy":  d,
+		"app":     s.publicApp(app),
+		"message": "Teardown queued. Containers and routes will be removed.",
+	})
 }
 
 func (s *Server) handleAppLogs(w http.ResponseWriter, r *http.Request) {
@@ -797,7 +820,7 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 				if secret == "" {
 					secret = randomHex(16)
 				}
-				app, err = s.Store.LinkAppRepo(app.ID, gitRepo, gitBranch, secret)
+				app, err = s.Store.LinkAppRepo(app.ID, gitRepo, gitBranch, secret, auth.User.ID)
 				if err != nil {
 					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 					return
@@ -818,7 +841,7 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 				secret = randomHex(16)
 			}
 			var err error
-			app, err = s.Store.LinkAppRepo(app.ID, gitRepo, gitBranch, secret)
+			app, err = s.Store.LinkAppRepo(app.ID, gitRepo, gitBranch, secret, auth.User.ID)
 			if err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 				return
@@ -830,7 +853,7 @@ func (s *Server) handleCreateDeploy(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		d, _, err := s.queueGitDeploy(app, ref, env, port, healthPath, strategy)
+		d, _, err := s.queueGitDeploy(app, ref, env, port, healthPath, strategy, auth.User.ID)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return

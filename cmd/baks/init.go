@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/template"
 	"time"
 
@@ -666,6 +667,9 @@ func startDevProcess(opts initOptions, name, bin string) error {
 	cmd.Dir = opts.Root
 	cmd.Stdout = logF
 	cmd.Stderr = logF
+	// New process group so the child survives when the parent shell exits
+	// (e.g. agent / CI wrappers that tear down the process group).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	authRequired := envOr("BAKS_AUTH_REQUIRED", "")
 	if authRequired == "" {
 		authRequired = readEnvFileValue(opts.EnvFile, "BAKS_AUTH_REQUIRED")
@@ -809,6 +813,7 @@ func startWeb(opts initOptions) error {
 	cmd.Dir = filepath.Join(opts.Root, "apps", "web")
 	cmd.Stdout = logF
 	cmd.Stderr = logF
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = append(os.Environ(), "NEXT_PUBLIC_BAKS_API_URL=http://127.0.0.1:43122")
 	if err := cmd.Start(); err != nil {
 		_ = logF.Close()

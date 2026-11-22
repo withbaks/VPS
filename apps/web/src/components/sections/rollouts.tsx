@@ -1,32 +1,113 @@
 "use client";
 
-import { HistoryIcon } from "lucide-react";
+import { useMemo, useState } from "react";
+import { HistoryIcon, RocketIcon, SearchIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
 import { EmptyState } from "@/components/ui/empty-state";
+import { SearchField } from "@/components/ui/search-field";
 import { PageHeader } from "@/components/layout/page-header";
 import { useDashboard } from "@/components/dashboard/provider";
 import {
-  StatusPill,
-  resolveStatusTone,
-} from "@/components/dashboard/status-pill";
-import { PercentMeter } from "@/components/dashboard/percent-meter";
-import { shortenDeployMessage } from "@/lib/deploy-message";
-import { cn } from "cn";
+  DeployListItem,
+  deployFailed,
+  type DeployListApp,
+  type DeployListRow,
+} from "@/components/dashboard/deploy-list-item";
+
+type DeployOutcome = "all" | "ok" | "failed";
 
 export function RolloutsSection() {
-  const { deploys, state, hint, status } = useDashboard();
-  const strategy =
-    status?.rollouts?.defaultWhenN ?? "rolling";
+  const {
+    apps,
+    deploys,
+    state,
+    hint,
+    status,
+    agentConnected,
+    setSelectedSlug,
+    setLogService,
+    setWizardOpen,
+  } = useDashboard();
+
+  const [query, setQuery] = useState("");
+  const [appFilter, setAppFilter] = useState("all");
+  const [outcome, setOutcome] = useState<DeployOutcome>("all");
+
+  const strategy = status?.rollouts?.defaultWhenN ?? "rolling";
+  const appRows = apps as DeployListApp[];
+  const deployRows = deploys as DeployListRow[];
+
+  const appOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const d of deployRows) {
+      if (d.appName) names.add(d.appName);
+    }
+    for (const a of appRows) names.add(a.name);
+    return [
+      { value: "all", label: "All apps" },
+      ...[...names].sort().map((name) => ({
+        value: name,
+        label: name,
+      })),
+    ];
+  }, [deployRows, appRows]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return deployRows.filter((deploy) => {
+      if (appFilter !== "all") {
+        const name = (deploy.appName || "").toLowerCase();
+        if (name !== appFilter.toLowerCase()) return false;
+      }
+      if (outcome === "failed" && !deployFailed(deploy.status)) return false;
+      if (outcome === "ok" && deployFailed(deploy.status)) return false;
+      if (!q) return true;
+      const hay = [
+        deploy.appName,
+        deploy.id,
+        deploy.status,
+        deploy.message,
+        deploy.strategy,
+        deploy.kind,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [deployRows, query, appFilter, outcome]);
+
+  function selectApp(slug: string) {
+    setSelectedSlug(slug);
+    setLogService("");
+  }
+
+  function redeployApp(slug: string) {
+    selectApp(slug);
+    setWizardOpen(true);
+  }
 
   return (
     <div className="animate-rise space-y-4">
       <PageHeader
         title="Rollouts"
-        description="Live deploy and rollback activity across apps."
+        description="Search live deploys and rollbacks across apps."
         badge={
           <Badge variant="outline" className="rounded-sm font-mono text-[11px]">
             {strategy} when N&gt;1
           </Badge>
+        }
+        actions={
+          <Button
+            size="sm"
+            disabled={!agentConnected}
+            onClick={() => setWizardOpen(true)}
+          >
+            <RocketIcon aria-hidden="true" className="size-3.5" />
+            Deploy app
+          </Button>
         }
       />
 
@@ -41,90 +122,89 @@ export function RolloutsSection() {
           description={
             hint || "Deploy an app to see rolling updates and rollbacks here."
           }
-          hint="baks deploy --name hello --dir examples/hello"
+          hint="./bin/baks deploy --name my-app --dir ."
+          actions={
+            <Button
+              size="sm"
+              disabled={!agentConnected}
+              onClick={() => setWizardOpen(true)}
+            >
+              Deploy app
+            </Button>
+          }
         />
       ) : null}
 
       {state === "ready" && deploys.length > 0 ? (
-        <ul className="divide-y divide-hairline glass-panel overflow-hidden rounded-xl">
-          {deploys.slice(0, 12).map((deploy) => {
-            const pct =
-              deploy.replicasTotal && deploy.replicasTotal > 0
-                ? Math.min(
-                    100,
-                    Math.round(
-                      ((deploy.replicasUpdated ?? 0) / deploy.replicasTotal) *
-                        100,
-                    ),
-                  )
-                : null;
-            const tone = resolveStatusTone(deploy.status);
-            const meterTone =
-              tone === "critical" || tone === "good" || tone === "warn"
-                ? tone
-                : "primary";
-            const short = shortenDeployMessage(deploy.message);
-            const failed =
-              tone === "critical" || /fail/i.test(deploy.status || "");
+        <section className="space-y-3" aria-label="Rollouts">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="min-w-0 flex-1">
+              <SearchField
+                value={query}
+                onChange={setQuery}
+                placeholder="Search deploys by app, status, or message"
+                aria-label="Search rollouts"
+              />
+            </div>
+            <div className="flex flex-wrap gap-2 sm:w-auto">
+              <Combobox
+                options={appOptions}
+                value={appFilter}
+                onValueChange={setAppFilter}
+                placeholder="All apps"
+                searchPlaceholder="Filter by app…"
+                emptyText="No apps found."
+                aria-label="Filter rollouts by app"
+                className="min-w-[9rem]"
+                contentClassName="min-w-48"
+              />
+              <Combobox
+                options={[
+                  { value: "all", label: "All outcomes" },
+                  { value: "ok", label: "Succeeded" },
+                  { value: "failed", label: "Failed" },
+                ]}
+                value={outcome}
+                onValueChange={(v) => setOutcome(v as DeployOutcome)}
+                placeholder="Outcome"
+                searchPlaceholder="Filter outcome…"
+                aria-label="Filter rollouts by outcome"
+                className="min-w-[8.5rem]"
+                contentClassName="min-w-40"
+              />
+            </div>
+          </div>
 
-            return (
-              <li key={deploy.id} className="px-3 py-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="truncate font-mono text-sm text-foreground">
-                      {deploy.kind === "rollback" ? "rollback · " : ""}
-                      {deploy.appName || deploy.id}
-                      {deploy.strategy ? (
-                        <span className="text-muted-foreground">
-                          {" "}
-                          · {deploy.strategy}
-                        </span>
-                      ) : null}
-                    </p>
-                    {short ? (
-                      <p
-                        className={cn(
-                          "mt-1 text-xs leading-snug",
-                          failed
-                            ? "text-status-critical-fg"
-                            : "text-muted-foreground",
-                        )}
-                      >
-                        {short}
-                      </p>
-                    ) : null}
-                  </div>
-                  <StatusPill status={deploy.status} />
-                </div>
+          <p className="font-mono text-[11px] text-muted-foreground">
+            {filtered.length} shown
+            {filtered.length !== deploys.length
+              ? ` · ${deploys.length} total`
+              : ""}
+          </p>
 
-                {pct !== null ? (
-                  <div className="mt-2.5">
-                    <PercentMeter
-                      value={pct}
-                      label="Progress"
-                      detail={`${deploy.replicasUpdated ?? 0}/${deploy.replicasTotal}${
-                        deploy.step ? ` · ${deploy.step}` : ""
-                      }`}
-                      tone={meterTone}
-                      size="sm"
-                    />
-                  </div>
-                ) : null}
-
-                {deploy.url ? (
-                  <a
-                    href={deploy.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mt-2 inline-block truncate font-mono text-[11px] text-muted-foreground underline-offset-2 hover:underline"
-                  >
-                    {deploy.url}
-                  </a>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
+          <div className="glass-panel overflow-hidden rounded-[1.35rem]">
+            {filtered.length === 0 ? (
+              <EmptyState
+                compact
+                icon={SearchIcon}
+                title="No matching rollouts"
+                description="Clear filters or try another search."
+              />
+            ) : (
+              <ul className="divide-y divide-hairline">
+                {filtered.map((deploy) => (
+                  <DeployListItem
+                    key={deploy.id}
+                    deploy={deploy}
+                    apps={appRows}
+                    onSelectApp={selectApp}
+                    onRedeploy={redeployApp}
+                  />
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
       ) : null}
     </div>
   );

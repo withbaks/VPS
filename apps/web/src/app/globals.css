@@ -137,7 +137,7 @@
   --atmosphere-from: rgba(180, 90, 50, 0.09);
   --atmosphere-mid: rgba(196, 120, 70, 0.04);
   --atmosphere-to: transparent;
-  --grain-opacity: 0.7;
+  --grain-opacity: 1;
 
   --glass: #ffffff;
   --glass-border: rgba(26, 22, 18, 0.1);
@@ -166,15 +166,15 @@
   --primary-foreground: #0a0a0c;
   --secondary: rgba(255, 255, 255, 0.06);
   --secondary-foreground: #f5f1eb;
-  --muted: rgba(255, 255, 255, 0.06);
-  --muted-foreground: #a39c93;
-  --accent: rgba(255, 255, 255, 0.06);
+  --muted: rgba(255, 255, 255, 0.08);
+  --muted-foreground: #c4bbb0;
+  --accent: rgba(255, 255, 255, 0.08);
   --accent-foreground: #f5f1eb;
   --destructive: #f08a7e;
-  --border: rgba(255, 255, 255, 0.1);
-  --hairline: rgba(255, 255, 255, 0.08);
-  --hairline-strong: rgba(255, 255, 255, 0.14);
-  --input: rgba(255, 255, 255, 0.14);
+  --border: rgba(255, 255, 255, 0.14);
+  --hairline: rgba(255, 255, 255, 0.12);
+  --hairline-strong: rgba(255, 255, 255, 0.2);
+  --input: rgba(255, 255, 255, 0.18);
   --ring: #c9897a;
 
   --brand: #c9897a;
@@ -188,11 +188,11 @@
   --avni: #c9897a;
   --avni-foreground: #0a0a0c;
 
-  --highlight: rgba(201, 137, 122, 0.1);
-  --highlight-hover: rgba(201, 137, 122, 0.16);
+  --highlight: rgba(201, 137, 122, 0.14);
+  --highlight-hover: rgba(201, 137, 122, 0.2);
   --highlight-foreground: #f5f1eb;
-  --well: rgba(255, 255, 255, 0.04);
-  --well-foreground: #a39c93;
+  --well: rgba(255, 255, 255, 0.06);
+  --well-foreground: #c4bbb0;
 
   --status-good: rgba(34, 120, 80, 0.16);
   --status-good-fg: #6bbf8a;
@@ -218,12 +218,12 @@
   --glass-border: rgba(255, 255, 255, 0.1);
 
   --sidebar: #0c0c0e;
-  --sidebar-foreground: #a39c93;
+  --sidebar-foreground: #c4bbb0;
   --sidebar-primary: #f5f1eb;
   --sidebar-primary-foreground: #0a0a0c;
-  --sidebar-accent: rgba(255, 255, 255, 0.06);
+  --sidebar-accent: rgba(255, 255, 255, 0.08);
   --sidebar-accent-foreground: #f5f1eb;
-  --sidebar-border: rgba(255, 255, 255, 0.06);
+  --sidebar-border: rgba(255, 255, 255, 0.1);
   --sidebar-ring: rgba(255, 255, 255, 0.2);
 }
 
@@ -347,6 +347,26 @@
   }
 }
 
+@keyframes overlay-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sheet-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(1.25rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 @keyframes bloom-pulse {
   0%,
   100% {
@@ -382,6 +402,14 @@
 
 .animate-sheet {
   animation: sheet-in 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-overlay-fade {
+  animation: overlay-fade-in 0.22s ease-out both;
+}
+
+.animate-sheet-slide {
+  animation: sheet-slide-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-bloom {
@@ -434,6 +462,8 @@
   .animate-rise-delay,
   .animate-rise-delay-2,
   .animate-sheet,
+  .animate-overlay-fade,
+  .animate-sheet-slide,
   .animate-bloom,
   .animate-bar-rise,
   .animate-check-pop,

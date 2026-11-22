@@ -141,6 +141,8 @@ export function OverviewSection() {
     agentConnected,
     wizardOpen,
     setWizardOpen,
+    wizardPrefill,
+    setWizardPrefill,
     onWizardSuccess,
     firstRun,
     hasApps,
@@ -222,7 +224,7 @@ export function OverviewSection() {
             onClick={() => setWizardOpen(true)}
           >
             <PlusIcon aria-hidden="true" className="size-3.5" />
-            {hasApps ? "Deploy app" : "Deploy example hello"}
+            {hasApps ? "Deploy app" : "Deploy test sample"}
           </Button>
           {hasApps ? (
             <Button variant="outline" asChild>
@@ -551,9 +553,13 @@ export function OverviewSection() {
 
       <DeployWizard
         open={wizardOpen}
-        onOpenChange={setWizardOpen}
+        onOpenChange={(next) => {
+          setWizardOpen(next);
+          if (!next) setWizardPrefill(null);
+        }}
         onSuccess={onWizardSuccess}
         disabled={!agentConnected}
+        prefill={wizardPrefill}
       />
     </div>
   );

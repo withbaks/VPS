@@ -26,8 +26,12 @@ type GitHubConfig struct {
 	DashboardURL string
 }
 
-func (s *Server) githubStatusPayload() map[string]any {
-	conn, ok := s.Store.GetGitHubConnection()
+func (s *Server) githubStatusPayloadForUser(userID string) map[string]any {
+	var conn *store.GitHubConnection
+	ok := false
+	if userID != "" {
+		conn, ok = s.Store.GetGitHubConnectionForUser(userID)
+	}
 	oauthReady := s.GitHub.ClientID != "" && s.GitHub.ClientSecret != ""
 	mode := "disconnected"
 	login := ""
@@ -43,7 +47,7 @@ func (s *Server) githubStatusPayload() map[string]any {
 		tokenSet = conn.TokenSet
 		connectedAt = conn.ConnectedAt
 	}
-	note := "Connect with a personal access token, GitHub OAuth, or use local fixture (dev) mode."
+	note := "Connect your GitHub account with OAuth, a personal access token, or local fixture (dev) mode."
 	if !oauthReady {
 		note = "OAuth not configured (set BAKS_GITHUB_CLIENT_ID + BAKS_GITHUB_CLIENT_SECRET). Use PAT paste or Connect fixture (dev)."
 	}
@@ -51,24 +55,40 @@ func (s *Server) githubStatusPayload() map[string]any {
 		note = "Dev mode uses a local bare git repo built from examples/hello — no GitHub credentials required."
 	}
 	return map[string]any{
-		"connected":      connected,
-		"mode":           mode,
-		"login":          login,
-		"avatarUrl":      avatar,
-		"tokenSet":       tokenSet,
-		"connectedAt":    connectedAt,
+		"connected":       connected,
+		"mode":            mode,
+		"login":           login,
+		"avatarUrl":       avatar,
+		"tokenSet":        tokenSet,
+		"connectedAt":     connectedAt,
 		"oauthConfigured": oauthReady,
-		"webhookURL":     strings.TrimRight(s.GitHub.PublicURL, "/") + "/v1/webhooks/github",
-		"fixtureRepo":    gh.FixtureFullName,
-		"note":           note,
+		"webhookURL":      strings.TrimRight(s.GitHub.PublicURL, "/") + "/v1/webhooks/github",
+		"fixtureRepo":     gh.FixtureFullName,
+		"note":            note,
 	}
 }
 
+func (s *Server) githubStatusPayload(r *http.Request) map[string]any {
+	userID := ""
+	if a := authFrom(r); a != nil && a.User != nil {
+		userID = a.User.ID
+	}
+	return s.githubStatusPayloadForUser(userID)
+}
+
 func (s *Server) handleGitHubStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.githubStatusPayload())
+	auth := s.requireAuth(w, r)
+	if auth == nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.githubStatusPayloadForUser(auth.User.ID))
 }
 
 func (s *Server) handleGitHubConnect(w http.ResponseWriter, r *http.Request) {
+	auth := s.requireAuth(w, r)
+	if auth == nil {
+		return
+	}
 	var req struct {
 		Mode  string `json:"mode"`  // pat | dev
 		Token string `json:"token"` // required for pat
@@ -93,7 +113,7 @@ func (s *Server) handleGitHubConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "fixture repo: " + err.Error()})
 			return
 		}
-		conn, err := s.Store.UpsertGitHubConnection("dev", "dev", "fixture:"+bare, "")
+		conn, err := s.Store.UpsertGitHubConnectionForUser(auth.User.ID, "dev", "dev", "fixture:"+bare, "")
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -114,7 +134,7 @@ func (s *Server) handleGitHubConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "GitHub token rejected: " + err.Error()})
 			return
 		}
-		conn, err := s.Store.UpsertGitHubConnection("pat", user.Login, token, user.AvatarURL)
+		conn, err := s.Store.UpsertGitHubConnectionForUser(auth.User.ID, "pat", user.Login, token, user.AvatarURL)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -124,12 +144,16 @@ func (s *Server) handleGitHubConnect(w http.ResponseWriter, r *http.Request) {
 			"note":       "Connected via personal access token as @" + user.Login,
 		})
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "mode must be pat or dev (use /v1/github/oauth/start for OAuth)"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "mode must be pat or dev (use POST /v1/github/oauth/start for OAuth)"})
 	}
 }
 
 func (s *Server) handleGitHubDisconnect(w http.ResponseWriter, r *http.Request) {
-	if err := s.Store.ClearGitHubConnection(); err != nil {
+	auth := s.requireAuth(w, r)
+	if auth == nil {
+		return
+	}
+	if err := s.Store.ClearGitHubConnectionForUser(auth.User.ID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -137,9 +161,13 @@ func (s *Server) handleGitHubDisconnect(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleGitHubRepos(w http.ResponseWriter, r *http.Request) {
-	conn, ok := s.Store.GetGitHubConnection()
+	auth := s.requireAuth(w, r)
+	if auth == nil {
+		return
+	}
+	conn, ok := s.Store.GetGitHubConnectionForUser(auth.User.ID)
 	if !ok || conn == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "GitHub not connected — POST /v1/github/connect first"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "GitHub not connected — connect your account first"})
 		return
 	}
 	if conn.Mode == "dev" {
@@ -163,6 +191,9 @@ func (s *Server) handleGitHubRepos(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"repos": repos, "mode": conn.Mode})
 }
 
+// handleGitHubOAuthStart creates a pending OAuth state bound to the logged-in user
+// and returns the GitHub authorize URL (JSON). GET redirects for backwards compat
+// only when a pending state cookie exists — prefer POST from the dashboard.
 func (s *Server) handleGitHubOAuthStart(w http.ResponseWriter, r *http.Request) {
 	if s.GitHub.ClientID == "" || s.GitHub.ClientSecret == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
@@ -171,16 +202,18 @@ func (s *Server) handleGitHubOAuthStart(w http.ResponseWriter, r *http.Request) 
 		})
 		return
 	}
+
+	auth := s.requireAuth(w, r)
+	if auth == nil {
+		return
+	}
+
 	state := randomHex(16)
-	// Cookie keeps state for callback without a session store.
-	http.SetCookie(w, &http.Cookie{
-		Name:     "baks_gh_oauth_state",
-		Value:    state,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   600,
-	})
+	if err := s.Store.CreateGitHubOAuthPending(state, auth.User.ID, 10*time.Minute); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
 	redirect := s.GitHub.RedirectURL
 	if redirect == "" {
 		redirect = strings.TrimRight(s.GitHub.PublicURL, "/") + "/v1/github/oauth/callback"
@@ -190,7 +223,13 @@ func (s *Server) handleGitHubOAuthStart(w http.ResponseWriter, r *http.Request) 
 	q.Set("redirect_uri", redirect)
 	q.Set("scope", "repo read:user")
 	q.Set("state", state)
-	http.Redirect(w, r, "https://github.com/login/oauth/authorize?"+q.Encode(), http.StatusFound)
+	authorizeURL := "https://github.com/login/oauth/authorize?" + q.Encode()
+
+	if r.Method == http.MethodGet {
+		http.Redirect(w, r, authorizeURL, http.StatusFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"authorizeUrl": authorizeURL, "state": state})
 }
 
 func (s *Server) handleGitHubOAuthCallback(w http.ResponseWriter, r *http.Request) {
@@ -200,8 +239,8 @@ func (s *Server) handleGitHubOAuthCallback(w http.ResponseWriter, r *http.Reques
 	}
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
-	cookie, err := r.Cookie("baks_gh_oauth_state")
-	if err != nil || cookie.Value == "" || cookie.Value != state {
+	userID, ok := s.Store.TakeGitHubOAuthPending(state)
+	if !ok || userID == "" {
 		http.Redirect(w, r, s.dashboardRedirect("github_error=invalid_state"), http.StatusFound)
 		return
 	}
@@ -219,11 +258,10 @@ func (s *Server) handleGitHubOAuthCallback(w http.ResponseWriter, r *http.Reques
 		http.Redirect(w, r, s.dashboardRedirect("github_error="+url.QueryEscape(err.Error())), http.StatusFound)
 		return
 	}
-	if _, err := s.Store.UpsertGitHubConnection("oauth", user.Login, token, user.AvatarURL); err != nil {
+	if _, err := s.Store.UpsertGitHubConnectionForUser(userID, "oauth", user.Login, token, user.AvatarURL); err != nil {
 		http.Redirect(w, r, s.dashboardRedirect("github_error=store_failed"), http.StatusFound)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "baks_gh_oauth_state", Value: "", Path: "/", MaxAge: -1})
 	http.Redirect(w, r, s.dashboardRedirect("github=connected"), http.StatusFound)
 }
 
@@ -280,7 +318,6 @@ func (s *Server) handleLinkRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		// Create app from link request when id is a new slug/name.
 		name := req.AppName
 		if name == "" {
 			name = id
@@ -301,7 +338,7 @@ func (s *Server) handleLinkRepo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	app, err := s.Store.LinkAppRepo(app.ID, req.Repo, req.Branch, req.WebhookSecret)
+	app, err := s.Store.LinkAppRepo(app.ID, req.Repo, req.Branch, req.WebhookSecret, auth.User.ID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -310,7 +347,7 @@ func (s *Server) handleLinkRepo(w http.ResponseWriter, r *http.Request) {
 		"app":           app,
 		"webhookURL":    strings.TrimRight(s.GitHub.PublicURL, "/") + "/v1/webhooks/github",
 		"webhookSecret": req.WebhookSecret,
-		"note":          "Repo linked. Store webhookSecret for GitHub; it is not shown again via list APIs. Deploy with baks deploy --name " + app.Slug + " (no --dir), or push to trigger the webhook.",
+		"note":          "Repo linked. Store webhookSecret for GitHub; it is not shown again via list APIs. Deploy with ./bin/baks deploy --name " + app.Slug + " (no --dir), or push to trigger the webhook.",
 	})
 }
 
@@ -332,6 +369,10 @@ func (s *Server) handleUnlinkRepo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeployFromRepo(w http.ResponseWriter, r *http.Request) {
+	auth := s.requireTeam(w, r)
+	if auth == nil {
+		return
+	}
 	app, _ := s.resolveAppForAuth(w, r, r.PathValue("id"))
 	if app == nil {
 		return
@@ -344,7 +385,7 @@ func (s *Server) handleDeployFromRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	d, app, err := s.queueGitDeploy(app, req.Ref, req.Env, req.Port, req.HealthPath, "")
+	d, app, err := s.queueGitDeploy(app, req.Ref, req.Env, req.Port, req.HealthPath, "", auth.User.ID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -352,13 +393,13 @@ func (s *Server) handleDeployFromRepo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"deploy": d, "app": app})
 }
 
-func (s *Server) queueGitDeploy(app *store.App, ref string, env map[string]string, port int, healthPath, strategy string) (*store.Deploy, *store.App, error) {
+func (s *Server) queueGitDeploy(app *store.App, ref string, env map[string]string, port int, healthPath, strategy, fallbackUserID string) (*store.Deploy, *store.App, error) {
 	if app.GitHubRepo == "" {
 		return nil, nil, fmt.Errorf("app is not linked to a GitHub repo — POST /v1/apps/%s/repo first", app.Slug)
 	}
-	conn, ok := s.Store.GetGitHubConnection()
+	conn, ok := s.Store.ResolveGitHubConnectionForApp(app, fallbackUserID)
 	if !ok || conn == nil {
-		return nil, nil, fmt.Errorf("GitHub not connected")
+		return nil, nil, fmt.Errorf("GitHub not connected — the user who linked this repo (or you) must connect GitHub")
 	}
 	if ref == "" {
 		ref = app.GitHubBranch
@@ -384,9 +425,13 @@ func (s *Server) queueGitDeploy(app *store.App, ref string, env map[string]strin
 	if err != nil {
 		return nil, nil, err
 	}
-	// Preserve link fields on the in-memory app used for deploy creation.
 	updated.GitHubRepo = app.GitHubRepo
 	updated.GitHubBranch = app.GitHubBranch
+	updated.GitHubLinkedBy = app.GitHubLinkedBy
+	if updated.GitHubLinkedBy == "" && fallbackUserID != "" {
+		updated.GitHubLinkedBy = fallbackUserID
+		_, _ = s.Store.LinkAppRepo(updated.ID, updated.GitHubRepo, updated.GitHubBranch, app.GitHubWebhookSecret, fallbackUserID)
+	}
 	updated.Env = s.mergeAddonEnv(updated.ID, updated.Env)
 	if len(app.Services) > 0 {
 		updated.Services = app.Services
@@ -438,10 +483,7 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	policy, _ := s.Store.GetDeployPolicy()
 	isProd := policy.IsProductionBranch(branch)
 
-	// Verify signature against each app's secret (or skip if none configured).
-	// Fixture/dev mode skips HMAC so demos work without crafting signatures.
-	conn, connOK := s.Store.GetGitHubConnection()
-	devMode := connOK && conn != nil && conn.Mode == "dev"
+	devMode := s.Store.AnyDevGitHubConnection()
 
 	if isProd {
 		apps, err := s.Store.ListAppsByGitHubRepo(push.Repository.FullName, branch)
@@ -449,7 +491,6 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		// Also match apps whose linked branch is this production branch even if List filtered oddly.
 		if len(apps) == 0 {
 			all, _ := s.Store.ListAppsByGitHubRepoAnyBranch(push.Repository.FullName)
 			for _, a := range all {
@@ -482,7 +523,7 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 			if ref == "" {
 				ref = branch
 			}
-			d, _, err := s.queueGitDeploy(&app, ref, nil, 0, "", "")
+			d, _, err := s.queueGitDeploy(&app, ref, nil, 0, "", "", app.GitHubLinkedBy)
 			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 				return
@@ -499,7 +540,6 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Non-production branch push → optional preview (off by default).
 	if !policy.PreviewNonProdBranches {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"matched": 0,
@@ -596,10 +636,7 @@ func (s *Server) handleGitHubPullRequestWebhook(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// Verify once against the first matching secret (same as push).
-	// Fixture/dev mode skips HMAC for zero-credential demos.
-	conn, connOK := s.Store.GetGitHubConnection()
-	devMode := connOK && conn != nil && conn.Mode == "dev"
+	devMode := s.Store.AnyDevGitHubConnection()
 	if !devMode {
 		for i := range parents {
 			if err := gh.VerifySignature(webhookSecretForApp(&parents[i]), body, r.Header.Get("X-Hub-Signature-256")); err != nil {
@@ -692,9 +729,16 @@ func (s *Server) gitSourceForDeploy(d *store.Deploy) (map[string]any, error) {
 	} else {
 		repo = spec
 	}
-	conn, ok := s.Store.GetGitHubConnection()
+
+	var app *store.App
+	if d.AppID != "" {
+		if a, ok := s.Store.GetApp(d.AppID); ok {
+			app = a
+		}
+	}
+	conn, ok := s.Store.ResolveGitHubConnectionForApp(app, "")
 	if !ok || conn == nil {
-		return nil, fmt.Errorf("GitHub not connected")
+		return nil, fmt.Errorf("GitHub not connected for this app — reconnect GitHub and redeploy")
 	}
 
 	out := map[string]any{

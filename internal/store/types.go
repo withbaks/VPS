@@ -48,6 +48,7 @@ type App struct {
 	CustomDomains       []string          `json:"customDomains,omitempty"`
 	GitHubRepo          string            `json:"githubRepo,omitempty"`
 	GitHubBranch        string            `json:"githubBranch,omitempty"`
+	GitHubLinkedBy      string            `json:"githubLinkedBy,omitempty"`
 	GitHubWebhookSecret string            `json:"-"` // never expose raw secret in JSON
 	HasWebhookSecret    bool              `json:"hasWebhookSecret,omitempty"`
 	ParentAppID         string            `json:"parentAppId,omitempty"`
@@ -67,8 +68,9 @@ type DeployPolicy struct {
 	PreviewTTLHours          int      `json:"previewTTLHours"`
 }
 
-// GitHubConnection is the single-operator GitHub link for this control plane.
+// GitHubConnection is a per-user GitHub link (OAuth, PAT, or fixture/dev).
 type GitHubConnection struct {
+	UserID      string    `json:"userId,omitempty"`
 	Mode        string    `json:"mode"` // oauth | pat | dev
 	Login       string    `json:"login"`
 	AvatarURL   string    `json:"avatarUrl,omitempty"`

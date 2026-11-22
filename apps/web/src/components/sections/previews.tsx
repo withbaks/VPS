@@ -20,7 +20,7 @@ export function PreviewsSection() {
   ).join(", ");
 
   const previewHint =
-    "baks deploy --preview --pr 12 --name hello --dir examples/hello";
+    "./bin/baks deploy --preview --pr 12 --name hello --dir examples/hello";
 
   return (
     <div className="animate-rise space-y-4">

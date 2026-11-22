@@ -103,7 +103,7 @@ export function PolicySection() {
         <div className="border-t border-hairline bg-well/60 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
           Listed branches go to production. Other refs and{" "}
           <code className="font-mono text-[0.95em] text-foreground">
-            baks deploy --preview
+            ./bin/baks deploy --preview
           </code>{" "}
           land on ephemeral preview apps.
         </div>

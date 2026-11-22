@@ -49,14 +49,6 @@ var schemaStatements = []string{
 	`ALTER TABLE apps ADD COLUMN IF NOT EXISTS replica_ports JSONB NOT NULL DEFAULT '[]'`,
 	`ALTER TABLE apps ADD COLUMN IF NOT EXISTS containers JSONB NOT NULL DEFAULT '[]'`,
 	`CREATE INDEX IF NOT EXISTS apps_kind_status_idx ON apps (kind, status)`,
-	`CREATE TABLE IF NOT EXISTS github_connection (
-  id TEXT PRIMARY KEY,
-  mode TEXT NOT NULL,
-  login TEXT NOT NULL,
-  token TEXT NOT NULL DEFAULT '',
-  avatar_url TEXT NOT NULL DEFAULT '',
-  connected_at TIMESTAMPTZ NOT NULL
-)`,
 	`CREATE TABLE IF NOT EXISTS deploys (
   id TEXT PRIMARY KEY,
   app_id TEXT NOT NULL REFERENCES apps(id),
@@ -147,6 +139,10 @@ func Open(databaseURL, dataDir string) (*Store, error) {
 	if err := s.EnsureDefaultTenancy(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("tenancy bootstrap: %w", err)
+	}
+	if err := s.MigrateLegacyGitHubConnection(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("github connection migrate: %w", err)
 	}
 	return s, nil
 }
@@ -256,7 +252,8 @@ func (s *Store) CreateOrUpdateApp(name, slug string, port int, healthPath string
 	if err == nil {
 		// Keep current env/image until a deploy succeeds; the queued deploy carries desired env.
 		_, err = s.db.Exec(`
-UPDATE apps SET name = $1, port = $2, health_path = $3, updated_at = $4
+UPDATE apps SET name = $1, port = $2, health_path = $3, updated_at = $4,
+  status = CASE WHEN status IN ('destroyed', 'destroying') THEN 'pending' ELSE status END
 WHERE id = $5
 `, name, port, healthPath, now, existing.ID)
 		if err != nil {
@@ -691,7 +688,7 @@ WHERE id=$14
 	return cloneDeploy(&d), cloneApp(&app), nil
 }
 
-const appCols = `id, name, slug, status, kind, team_id, url, port, host_port, health_path, env, previous_env, image, previous_image, container, replicas, replica_ports, containers, services, custom_domains, github_repo, github_branch, github_webhook_secret, parent_app_id, preview_key, preview_ref, expires_at, created_at, updated_at`
+const appCols = `id, name, slug, status, kind, team_id, url, port, host_port, health_path, env, previous_env, image, previous_image, container, replicas, replica_ports, containers, services, custom_domains, github_repo, github_branch, github_webhook_secret, github_linked_by, parent_app_id, preview_key, preview_ref, expires_at, created_at, updated_at`
 
 func (s *Store) scanApp(row *sql.Row, app *App) error {
 	var envRaw, prevEnvRaw, domainsRaw, svcRaw, portsRaw, containersRaw []byte
@@ -700,7 +697,7 @@ func (s *Store) scanApp(row *sql.Row, app *App) error {
 		&app.ID, &app.Name, &app.Slug, &app.Status, &app.Kind, &app.TeamID, &app.URL, &app.Port, &app.HostPort, &app.HealthPath,
 		&envRaw, &prevEnvRaw, &app.Image, &app.PreviousImage, &app.Container,
 		&app.Replicas, &portsRaw, &containersRaw, &svcRaw, &domainsRaw,
-		&app.GitHubRepo, &app.GitHubBranch, &app.GitHubWebhookSecret,
+		&app.GitHubRepo, &app.GitHubBranch, &app.GitHubWebhookSecret, &app.GitHubLinkedBy,
 		&app.ParentAppID, &app.PreviewKey, &app.PreviewRef, &expires,
 		&app.CreatedAt, &app.UpdatedAt,
 	)
@@ -771,7 +768,7 @@ func (s *Store) collectApps(rows appRows) ([]App, error) {
 			&app.ID, &app.Name, &app.Slug, &app.Status, &app.Kind, &app.TeamID, &app.URL, &app.Port, &app.HostPort, &app.HealthPath,
 			&envRaw, &prevEnvRaw, &app.Image, &app.PreviousImage, &app.Container,
 			&app.Replicas, &portsRaw, &containersRaw, &svcRaw, &domainsRaw,
-			&app.GitHubRepo, &app.GitHubBranch, &app.GitHubWebhookSecret,
+			&app.GitHubRepo, &app.GitHubBranch, &app.GitHubWebhookSecret, &app.GitHubLinkedBy,
 			&app.ParentAppID, &app.PreviewKey, &app.PreviewRef, &expires,
 			&app.CreatedAt, &app.UpdatedAt,
 		); err != nil {
@@ -1094,58 +1091,7 @@ func swapServiceImages(old, rolled []AppService) []AppService {
 	return out
 }
 
-func (s *Store) GetGitHubConnection() (*GitHubConnection, bool) {
-	var c GitHubConnection
-	var token string
-	err := s.db.QueryRow(`
-SELECT mode, login, token, avatar_url, connected_at
-FROM github_connection WHERE id = 'default'
-`).Scan(&c.Mode, &c.Login, &token, &c.AvatarURL, &c.ConnectedAt)
-	if err != nil {
-		return nil, false
-	}
-	c.Token = s.openField(token)
-	c.TokenSet = c.Token != "" || c.Mode == "dev"
-	c.Connected = true
-	return &c, true
-}
-
-func (s *Store) UpsertGitHubConnection(mode, login, token, avatarURL string) (*GitHubConnection, error) {
-	now := time.Now().UTC()
-	sealed, err := s.sealField(token)
-	if err != nil {
-		return nil, err
-	}
-	_, err = s.db.Exec(`
-INSERT INTO github_connection (id, mode, login, token, avatar_url, connected_at)
-VALUES ('default', $1, $2, $3, $4, $5)
-ON CONFLICT (id) DO UPDATE SET
-  mode = EXCLUDED.mode,
-  login = EXCLUDED.login,
-  token = EXCLUDED.token,
-  avatar_url = EXCLUDED.avatar_url,
-  connected_at = EXCLUDED.connected_at
-`, mode, login, sealed, avatarURL, now)
-	if err != nil {
-		return nil, err
-	}
-	return &GitHubConnection{
-		Mode:        mode,
-		Login:       login,
-		AvatarURL:   avatarURL,
-		Connected:   true,
-		ConnectedAt: now,
-		TokenSet:    token != "" || mode == "dev",
-		Token:       token,
-	}, nil
-}
-
-func (s *Store) ClearGitHubConnection() error {
-	_, err := s.db.Exec(`DELETE FROM github_connection WHERE id = 'default'`)
-	return err
-}
-
-func (s *Store) LinkAppRepo(appIDOrSlug, repo, branch, webhookSecret string) (*App, error) {
+func (s *Store) LinkAppRepo(appIDOrSlug, repo, branch, webhookSecret, linkedByUserID string) (*App, error) {
 	repo = strings.TrimSpace(repo)
 	branch = strings.TrimSpace(branch)
 	if repo == "" {
@@ -1166,16 +1112,21 @@ func (s *Store) LinkAppRepo(appIDOrSlug, repo, branch, webhookSecret string) (*A
 	if secret == "" {
 		secret = app.GitHubWebhookSecret
 	}
+	linkedBy := strings.TrimSpace(linkedByUserID)
+	if linkedBy == "" {
+		linkedBy = app.GitHubLinkedBy
+	}
 	_, err := s.db.Exec(`
-UPDATE apps SET github_repo = $1, github_branch = $2, github_webhook_secret = $3, updated_at = $4
-WHERE id = $5
-`, repo, branch, secret, now, app.ID)
+UPDATE apps SET github_repo = $1, github_branch = $2, github_webhook_secret = $3, github_linked_by = $4, updated_at = $5
+WHERE id = $6
+`, repo, branch, secret, linkedBy, now, app.ID)
 	if err != nil {
 		return nil, err
 	}
 	app.GitHubRepo = repo
 	app.GitHubBranch = branch
 	app.GitHubWebhookSecret = secret
+	app.GitHubLinkedBy = linkedBy
 	app.HasWebhookSecret = secret != ""
 	app.UpdatedAt = now
 	return cloneApp(app), nil
@@ -1191,7 +1142,7 @@ func (s *Store) UnlinkAppRepo(appIDOrSlug string) (*App, error) {
 	}
 	now := time.Now().UTC()
 	_, err := s.db.Exec(`
-UPDATE apps SET github_repo = '', github_branch = 'main', github_webhook_secret = '', updated_at = $1
+UPDATE apps SET github_repo = '', github_branch = 'main', github_webhook_secret = '', github_linked_by = '', updated_at = $1
 WHERE id = $2
 `, now, app.ID)
 	if err != nil {
@@ -1200,6 +1151,7 @@ WHERE id = $2
 	app.GitHubRepo = ""
 	app.GitHubBranch = "main"
 	app.GitHubWebhookSecret = ""
+	app.GitHubLinkedBy = ""
 	app.HasWebhookSecret = false
 	app.UpdatedAt = now
 	return cloneApp(app), nil
